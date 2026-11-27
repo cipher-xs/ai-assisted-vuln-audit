@@ -1,0 +1,59 @@
+# ========== 安全结界：密钥与凭据 ==========
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 常见密钥文件
+*.pem
+*.key
+*.crt
+*.p12
+*.jks
+
+# 凭据备份
+creds.json
+secrets.yaml
+secrets.yml
+
+# ========== Python 运行产物 ==========
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+*.whl
+
+# ========== 虚拟环境 ==========
+venv/
+.venv/
+env/
+pip-wheel-metadata/
+
+# ========== IDE 与 OS 杂项 ==========
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ========== 日志与临时数据 ==========
+*.log
+logs/
+tmp/
+temp/
+.cache/
+.pytest_cache/
+
+# ========== 实验运行时数据（个人配置不入库） ==========
+experiments/runs/
+experiments/**/raw_output.json
+
+# 本地配置、模型与下载的第三方目标
+config/config.yaml
+.ollama_home/
+downloads/
+
+# ========== 依赖锁定（可选：如需可注释掉） ==========
+# requirements.lock

@@ -1,0 +1,208 @@
+"""
+slice_source.py —— 源码切片器
+
+策略：
+1. 遍历目标目录，按 include_ext 过滤文件
+2. 按行数 max_lines_per_chunk + overlap_lines 切分
+3. 每个切片输出一个 JSON 对象，所有切片拼成 JSONL
+
+输出示例（每一行）：
+{
+  "file": "src/auth/login.go",
+  "line_start": 120,
+  "line_end": 370,
+  "source_chunk": "...",
+  "lang": "go",
+  "chunk_index": 3,
+  "total_chunks": 8
+}
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import click
+from tqdm import tqdm
+
+
+# ---------- 语言扩展名映射 ----------
+LANG_MAP = {
+    ".py": "python",
+    ".go": "go",
+    ".java": "java",
+    ".js": "javascript",
+    ".ts": "typescript",
+    ".jsx": "javascript",
+    ".tsx": "typescript",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cc": "cpp",
+    ".rs": "rust",
+    ".rb": "ruby",
+    ".php": "php",
+}
+
+
+def discover_files(target: Path, include_ext: list[str], exclude_dir: list[str]) -> list[Path]:
+    """递归发现目标目录下的源码文件。"""
+    files: list[Path] = []
+    exclude_set = {d.lower() for d in exclude_dir}
+
+    for p in target.rglob("*"):
+        if not p.is_file():
+            continue
+        # 排除目录中的文件
+        parts_lower = [part.lower() for part in p.parts]
+        if any(ex in parts_lower for ex in exclude_set):
+            continue
+        # 扩展名检查
+        ext = p.suffix.lower()
+        if ext not in include_ext:
+            continue
+        files.append(p)
+    return sorted(files)
+
+
+def slice_file(
+    file_path: Path,
+    max_lines: int,
+    overlap: int,
+    max_file_kb: int = 2048,
+) -> list[dict]:
+    """按行数切分单个文件。"""
+    try:
+        if max_file_kb and file_path.stat().st_size > max_file_kb * 1024:
+            click.echo(
+                f"[SKIP] 文件超过 {max_file_kb}KB（压缩产物/生成代码），跳过：{file_path}",
+                err=True,
+            )
+            return []
+        content = file_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    lines = content.splitlines()
+    total = len(lines)
+    if total == 0:
+        return []
+
+    chunks: list[dict] = []
+    start = 0
+    # overlap 必须小于 max_lines，否则 step<=0 会无限循环
+    step = max(1, max_lines - min(overlap, max_lines - 1))
+    chunk_index = 0
+
+    while start < total:
+        end = min(start + max_lines, total)
+        chunk_lines = lines[start:end]
+        source_chunk = "\n".join(chunk_lines)
+
+        chunks.append({
+            "file": str(file_path).replace(os.sep, "/"),
+            "line_start": start + 1,  # 人类可读，从 1 开始
+            "line_end": end,
+            "source_chunk": source_chunk,
+            # 内容指纹：断点续跑/增量缓存必须用它识别"同文件同范围但代码已改"
+            "source_sha256": hashlib.sha256(source_chunk.encode("utf-8")).hexdigest(),
+            "lang": LANG_MAP.get(file_path.suffix.lower(), "unknown"),
+            "chunk_index": chunk_index,
+            # total_chunks 先占位，后面回填
+            "total_chunks": 0,
+        })
+
+        chunk_index += 1
+        if end >= total:
+            break
+        start += step
+
+    # 回填 total_chunks
+    for c in chunks:
+        c["total_chunks"] = len(chunks)
+
+    return chunks
+
+
+@click.command()
+@click.option("--target", "-t", required=True, type=click.Path(exists=True, file_okay=False),
+              help="待切片的源码目录")
+@click.option("--output", "-o", default=None, type=click.Path(),
+              help="输出 JSONL 路径，默认 ./experiments/runs/<timestamp>/slices.jsonl")
+@click.option("--config", "-c", default=None, type=click.Path(exists=True, dir_okay=False),
+              help="YAML 配置文件，默认用内置默认值")
+@click.option("--max-lines", default=250, show_default=True, help="单个切片最大行数")
+@click.option("--overlap", default=20, show_default=True, help="切片间重叠行数")
+@click.option("--max-file-kb", default=2048, show_default=True,
+              help="单文件大小上限（KB），超过则跳过（防止把压缩/生成代码喂爆模型）")
+def main(target: str, output: str | None, config: str | None, max_lines: int,
+         overlap: int, max_file_kb: int):
+    """源码切片：按行数把目标目录的源码切成块，输出 JSONL。"""
+
+    # 可选：加载 YAML 配置覆盖默认值
+    # 默认只面向后端/服务端语言，跳过前端 JS/TS（7B 模型容易在前端瞎凑漏洞）
+    include_ext = [".py", ".go", ".java", ".rb", ".php", ".c", ".cpp", ".rs"]
+    exclude_dir = [
+        "vendor", "node_modules", ".git", "build", "dist", "tests", "__pycache__",
+        "static", "templates", "public", "assets", "client", "frontend", ".next", ".nuxt",
+    ]
+
+    if config:
+        try:
+            import yaml
+            with open(config, encoding="utf-8") as f:
+                cfg = yaml.safe_load(f)
+            sc = cfg.get("slice", {})
+            max_lines = sc.get("max_lines_per_chunk", max_lines)
+            overlap = sc.get("overlap_lines", overlap)
+            max_file_kb = sc.get("max_file_kb", max_file_kb)
+            include_ext = sc.get("include_ext", include_ext)
+            exclude_dir = sc.get("exclude_dir", exclude_dir)
+        except ImportError:
+            click.echo("[WARN] pyyaml 未安装，忽略 --config 参数", err=True)
+
+    # 扩展名归一化：配置里可能写成 "py" / ".PY"，统一成小写带点的形式
+    include_ext = [e.lower() if e.startswith(".") else f".{e.lower()}" for e in include_ext]
+    if overlap >= max_lines:
+        click.echo(
+            f"[WARN] overlap({overlap}) >= max_lines({max_lines})，已自动收敛为 {max_lines - 1}",
+            err=True,
+        )
+        overlap = max_lines - 1
+
+    target_path = Path(target)
+    files = discover_files(target_path, include_ext, exclude_dir)
+    click.echo(
+        f"[INFO] 发现 {len(files)} 个源码文件，max_lines={max_lines}, "
+        f"overlap={overlap}, max_file_kb={max_file_kb}"
+    )
+
+    # 准备输出路径
+    if not output:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = Path(f"./experiments/runs/{ts}")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        output = str(out_dir / "slices.jsonl")
+    else:
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+
+    # 切片并写入
+    total_chunks = 0
+    with open(output, "w", encoding="utf-8") as f_out:
+        for fp in tqdm(files, desc="Slicing"):
+            chunks = slice_file(fp, max_lines, overlap, max_file_kb)
+            for c in chunks:
+                f_out.write(json.dumps(c, ensure_ascii=False) + "\n")
+                total_chunks += 1
+
+    click.echo(f"[DONE] {len(files)} 文件 → {total_chunks} 切片，写入 {output}")
+
+
+if __name__ == "__main__":
+    main()
