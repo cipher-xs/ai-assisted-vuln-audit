@@ -16,27 +16,26 @@
 
 ```
 repo/
-├── README.md                         ← 项目说明与实验结论
-├── LICENSE                           ← MIT
-├── .gitignore                        ← 本地配置、模型与实验数据排除规则
+├── README.md                         ← 你现在看的文件
+├── .gitignore                        ← 安全结界
 ├── requirements.txt                  ← Python 依赖
 ├── config/
 │   └── config.example.yaml           ← 配置模板（复制为 config.yaml 后填写）
-├── demo_target/                      ← 故意埋漏洞的基准项目，仅供本地测试
 ├── prompts/
-│   ├── code_audit_v5.md              ← 默认代码审计 Prompt
-│   ├── vulnerability_conjecture.md   ← 漏洞猜想 Prompt
+│   ├── code_audit.md                 ← 代码审计 Prompt（扫一遍标疑点）
+│   ├── code_audit_v5.md              ← 默认审计 Prompt（v3 + 负向 few-shot）
+│   ├── code_audit_v6.md              ← 实验版 Prompt（负例抽象化；实测召回退化，未采用）
+│   ├── vulnerability_conjecture.md   ← 漏洞猜想 Prompt（盯住一块猜怎么打）
 │   └── codeql_rule_gen.md            ← CodeQL 规则生成 Prompt
 ├── scripts/
 │   ├── slice_source.py               ← 源码切片器
-│   ├── run_audit.py                  ← 审计执行（Ollama / Claude / mock）
-│   ├── export_findings.py            ← 导出清单并隔离伪造 snippet
-│   ├── benchmark.py                  ← Recall / Precision / F1 / 分类别指标
-│   └── run_all.py                    ← slice → audit → export → benchmark 一键入口
-├── tests/                            ← 不依赖真实模型的 pytest 测试
+│   ├── run_audit.py                  ← 把切片喂给 AI（支持 Ollama / Claude API）
+│   ├── export_findings.py            ← 导出可疑点清单（JSON + Markdown）
+│   ├── benchmark.py                  ← 质量度量基线（Recall / Precision / F1 / 分类别指标）
+│   └── run_all.py                    ← 一键入口：slice → audit → export → benchmark 全链路编排
 └── experiments/
     ├── template.md                   ← 单次实验日志模板
-    └── runs/                         ← 本地运行数据（.gitignore 已忽略）
+    └── runs/                         ← 每次实验的运行数据（.gitignore 已忽略）
 ```
 
 ---
@@ -103,7 +102,7 @@ python scripts/run_all.py --target ./target_repo -o experiments/runs/<timestamp>
 
 **断点续跑**：`run_audit.py` 默认续跑，每条结果写完立即落盘。复用条件不是简单的“文件+行号”，而是完整指纹：**文件范围 + 源码 SHA256 + Prompt 哈希 + 模型 digest + 生成参数**。源码、Prompt、模型或参数任一变化都会自动重跑；没有 `cache_key` 的旧格式结果也会安全失效，不会混入新报告。要强制全部重跑加 `--overwrite`。
 
-**snippet 源码校验**：每条 finding 在审计阶段就与对应源码切片比对，支持逐字和空白归一化两种严格匹配。找不到的标记 `snippet_verified=false`，导出时进入独立的“已隔离”清单，不计入正常可疑点，也不参与 benchmark 的 TP/FP；报告会保留它们用于排查模型幻觉。
+**snippet 源码校验**：每条 finding 在审计阶段就与对应源码切片比对，支持逐字和空白归一化两种严格匹配。找不到的标记 `snippet_verified=false`，导出时进入独立的“已隔离”清单，不计入正常可疑点，也不参与 benchmark 的 TP/FP；报告会保留它们用于排查模型幻觉。其中"照抄 Prompt 示例"的会再单独归为「已忽略」，只在概览里给数量与类别统计，不再逐条干扰审阅（详见 `findings_summary.json` 的 `example_copy_findings`）。
 
 **产出文件（全在 run_dir 下）**：
 | 文件 | 说明 |
@@ -178,9 +177,10 @@ py -3.11 -m pytest tests -q
 | v2 | 强化类别定义 + 反例 | **56.2%** | 25.0% | 34.6% | 9 | 27 | 召回暴涨但"凑类别"幻觉、精确率掉 |
 | v3 | 禁凑类别 / 禁抄正例 / 自查清单 | 43.8% | 35.0% | 38.9% | 7 | 13 | FP 砍半，v2→v3 最干净改进 |
 | v4 | 正例去字面化（抽象描述） | 25.0% | 13.8% | 17.8% | 4 | 25 | 回退——7B 模型失去识别锚点，放弃 |
-| **v5（当前默认）** | **v3 + 负向 few-shot 错误示例** | **50.0%** | **44.4%** | **47.1%** | **8** | **10** | TP↑ FP↓，两指标同涨，正例幻觉清零 |
+| **v5（当前默认）** | v3 + 负向 few-shot 错误示例 | **50.0%** | **44.4%** | **47.1%** | **8** | **10** | TP↑ FP↓，两指标同涨，正例幻觉清零 |
+| v6 | v5 负例抽象化（去掉可抄代码）+ CWE 映射 + 同一行单类别 | - | - | - | 0 | 2 | ❌ 13B 在 CVE-2025-6101 上漏报真实 eval 注入、报 2 条误报，召回退化，不采用 |
 
-各版本的取舍与复测方法见本文；实验记录模板见 `experiments/template.md`。本地 `experiments/runs/` 运行数据默认不入库。
+详见 `SKILL.md`：`.trae/skills/prompt-opt-compare/`。每个版本的完整 artefact 在 `experiments/runs/20261126_121707/` 下（同切片，可直接 benchmark 对比）。
 
 #### 模型对比（同切片 / 同 `code_audit_v5` / demo_target 16 条真值）
 
@@ -193,7 +193,7 @@ py -3.11 -m pytest tests -q
 
 #### 上下文预算修正后的复测（num_ctx 5120 / num_predict 1024 / max_lines 150，demo_target 16 条真值）
 
-复测方法：四个组合复用同一切片文件，分别运行 `run_audit.py`，再用 `benchmark.py` 评分。完整运行数据保留在本地 `experiments/runs/`，不随仓库发布。
+证据目录：`experiments/runs/20261126_ab_v5e/`（同一切片文件，四组输出 + benchmark 报告）
 
 | 模型 | Prompt | Recall | Precision | F1 | TP | FP | 解析成功率 |
 |------|--------|--------|-----------|-----|----|----|-----------|
@@ -226,7 +226,7 @@ py -3.11 -m pytest tests -q
 - v5e：2101 + 1950 + 1024 = 5075 ✓
 - v5：3562 + 1950 + 1024 = 6536 ✗（长文件会被截断 1400+ token；demo_target 因文件只有 32-41 行不受影响）
 
-> 默认 prompt 仍是 v5：v5e 虽然省 1461 token，但 F1 在两个模型上都更低（见下表），不采纳为默认。长文件真实项目若要用 v5，可把 `max_lines_per_chunk` 降到 60-80 换上下文空间。
+> 默认 prompt 为 v5：v5e 虽然省 1461 token，但 F1 在两个模型上都更低，不采纳为默认；v6 负例抽象化后 13B 漏报真实漏洞，同样不采用。长文件真实项目可把 `max_lines_per_chunk` 降到 60-80 换上下文空间。
 
 #### 已否决的实验（勿重复）
 
@@ -234,6 +234,7 @@ py -3.11 -m pytest tests -q
 |------|------|------|------|
 | v6-intent | 新增「框架安全写法」负向清单（固定模板名 / 参数化 SQL / 单纯取参一律不报） | 13B F1 42.1% → 18.1%，类别轮转（`pickle.loads`→sql_injection、`sha1`→xss），且抄 prompt 正例 | ❌ 清单式负向说明会诱导逐行配对，7B/13B 同样中招 |
 | v5e | v5 逐段英文化（3562→2101 token，解决长切片上下文截断） | 7B F1 52.9%→48.6%（FP 9→12）、13B F1 28.6%→24.2%（TP 5→4） | ❌ 省 token 但召回/精确率都吃亏，不采纳为默认；文件保留作实验证据 |
+| v6 | v5 负例去掉可抄代码 + CWE 映射 + 同一行单类别 | 13B 在 CVE-2025-6101 上：0 命中真实 eval 注入（v5 命中）、2 条误报（`print(fstr.format())`→xss、`if dump:`→DoS） | ❌ 负例具体化才是 v5 的召回锚点，抽象化后漏报；文件保留作实验证据 |
 
 ### 5. 跑 CodeQL 规则生成
 
@@ -273,6 +274,7 @@ codeql query compile CustomQuery.ql
 | Claude API 远程调用 | ✅ 已实现 | scripts/run_audit.py |
 | 并发审计 + 重试 | ✅ 已实现 | ThreadPoolExecutor；请求失败和 JSON 解析失败都会重试 |
 | 断点续跑 | ✅ 已实现 | 复用已有成功切片，只补失败/新增（`--overwrite` 强制重跑） |
+| 高危调用预筛 | ✅ 已实现 | 切片里没有任何 sink（eval/exec、os.system、pickle、md5、SQL 拼接、open 等）就不送模型，省 token 并消除该切片上的示例幻觉 |
 | 上下文预算自检 | ✅ 已实现 | 打印实测 prompt token，超预算时告警提示调小切片/调大 num_ctx |
 | 可疑点去重 + 分组 | ✅ 已实现 | scripts/export_findings.py |
 | 导出 Markdown 报告 + 人工复核表 | ✅ 已实现 | findings_report.md |
@@ -337,7 +339,7 @@ codeql query compile CustomQuery.ql
 `benchmark.py` 的真值只覆盖 `demo_target`，对真实项目请加 `--skip-benchmark`：
 
 ```bash
-python scripts/run_all.py --target /path/to/target_repo --skip-benchmark
+python scripts/run_all.py --target ./downloads/hackable-master --skip-benchmark
 ```
 
 此时验收标准不是 Recall/Precision，而是：全链路 `status=ok`、`findings_report.md` 里每条可疑点都能人工定位到源码行号。

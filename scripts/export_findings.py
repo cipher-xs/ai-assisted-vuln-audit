@@ -18,6 +18,54 @@ from pathlib import Path
 import click
 
 
+def _norm_full(text: str) -> str:
+    """折叠空白并还原 JSON 转义引号（不截断），用于和 Prompt 示例做整段比对。"""
+    unescaped = (text or "").replace('\\"', '"').replace("\\'", "'")
+    return re.sub(r"\s+", " ", unescaped.strip()).lower()
+
+
+# Prompt（v5/v6）里出现过的字面示例。模型在小切片里找不到真实危险调用时，
+# 会把这些示例原样抄进 snippet，形成"示例复制"型幻觉。
+KNOWN_EXAMPLE_TOKENS = (
+    "sk_live_xxx",
+    "hashlib.md5(...)",
+    "hashlib.sha256(...)",
+    "pickle.loads(x)",
+    'os.system("cmd " + x)',
+    'os.system("cmd " + x)',
+    "select * from t where id=",
+    "api_key =",
+    "db_password =",
+)
+
+
+def is_example_copy(snippet: str) -> bool:
+    """判断一条已隔离的 snippet 是否是在照抄 Prompt 示例/套模板。
+
+    这类幻觉有明确特征，可确定性识别，与"真实代码但校验不到"区分开：
+    - 命中 Prompt 里的示例字面
+    - 带 {} / ... 的模板串
+    - 极短的裸常量（如 "md5"、"password123"）
+    """
+    text = _norm_full(snippet)
+    if not text:
+        return False
+    if any(token in text for token in KNOWN_EXAMPLE_TOKENS):
+        return True
+    if "{}" in text or "..." in text:
+        return True
+    if len(text) <= 14:
+        return True
+    return False
+
+
+def partition_rejected(findings: list[dict]) -> tuple[list[dict], list[dict]]:
+    """把未通过源码校验的标记拆成：示例复制（可确定性识别）与其它未定位。"""
+    example_copies = [f for f in findings if is_example_copy(f.get("snippet"))]
+    others = [f for f in findings if not is_example_copy(f.get("snippet"))]
+    return example_copies, others
+
+
 def absolute_line(f: dict) -> int | None:
     """把 line_hint 换算成文件绝对行号；同时兼容相对切片和绝对文件两种解释。
 
@@ -79,7 +127,13 @@ def flatten_findings(results: list[dict]) -> list[dict]:
             if not isinstance(f, dict):
                 continue  # LLM 偶发抖动：跳过非 dict 元素
             f["_chunk_meta"] = chunk_meta
-            f["_abs_line"] = absolute_line({**f, "_chunk_meta": chunk_meta})
+            # snippet 校验通过时，用它在源码里的真实位置作为绝对行号：
+            # 模型给的 line_hint 经常是错的，不能盲信。
+            snippet_line = f.get("snippet_line")
+            if f.get("snippet_verified") is not False and isinstance(snippet_line, int) and snippet_line > 0:
+                f["_abs_line"] = snippet_line
+            else:
+                f["_abs_line"] = absolute_line({**f, "_chunk_meta": chunk_meta})
             flat.append(f)
 
         # 结构二：漏洞猜想的攻击面
@@ -114,25 +168,95 @@ def _norm_snippet(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip())[:120]
 
 
+# 收敛时的类别兜底优先级（越靠前越可信）
+CATEGORY_PRIORITY = [
+    "command_injection", "insecure_deserialization", "sql_injection",
+    "path_traversal", "ssrf", "hardcoded_secret", "weak_crypto",
+    "xss", "weak_transport", "denial_of_service",
+]
+
+
+def snippet_category_hints(snippet: str) -> list[str]:
+    """按 snippet 的代码特征给出应优先采用的类别（顺序即优先级）。
+
+    小模型会把同一行代码贴上多个类别且首条随机，这里用确定性特征纠偏：
+    例如 eval()/exec() 属于命令/代码注入，而不是 SQL 注入。
+    """
+    text = (snippet or "").lower()
+    hints: list[str] = []
+    if re.search(r"\b(eval|exec)\s*\(", text):
+        hints.append("command_injection")
+    if re.search(r"os\.system|subprocess\.(call|popen|run)", text):
+        hints.append("command_injection")
+    if re.search(r"\b(?:pickle|marshal)\.loads?\s*\(|yaml\.load\s*\(", text):
+        hints.append("insecure_deserialization")
+    if re.search(r"select\s+.+?\s+from|insert\s+into|update\s+\w+\s+set|delete\s+from", text) \
+            or "cursor.execute" in text:
+        hints.append("sql_injection")
+    if re.search(r"hashlib\.(md5|sha1)\s*\(", text):
+        hints.append("weak_crypto")
+    if re.search(r"open\s*\(.*\+", text):
+        hints.append("path_traversal")
+    if re.search(r"requests\.(get|post)|urlopen\s*\(", text):
+        hints.append("ssrf")
+    return hints
+
+
+def choose_category(findings: list[dict]) -> str:
+    """从同一 snippet 的多个候选类别中选出最匹配的一个。"""
+    candidates = [f.get("category") for f in findings if f.get("category")]
+    if not candidates:
+        return ""
+    for f in findings:
+        for hint in snippet_category_hints(f.get("snippet")):
+            if hint in candidates:
+                return hint
+    for cat in CATEGORY_PRIORITY:
+        if cat in candidates:
+            return cat
+    return candidates[0]
+
+
 def deduplicate(findings: list[dict]) -> list[dict]:
-    """按 (文件, 类别, 归一化 snippet) 去重。
+    """按 snippet 去重，并把同一片段的多个类别收敛为一条。
 
     相邻切片有 20 行重叠，同一条漏洞会被报两次且 line_hint 不同；
     用 snippet 内容做主键、行号只作兜底，才能合并这种重复。
+    小模型还会给同一行贴多个 category（类别轮转），这里按代码特征挑最匹配的
+    一个，其余记入 also_categories，避免同一处代码在报告里膨胀成 N 条。
     """
-    seen = set()
-    unique = []
+    groups: dict[tuple, list[dict]] = {}
+    order: list[tuple] = []
     for f in findings:
         file = f.get("_chunk_meta", {}).get("file", "")
         cat = f.get("category", "")
         snippet = _norm_snippet(f.get("snippet"))
         if snippet:
-            key = (file, cat, snippet)
+            key = (file, snippet)
         else:
             key = (file, cat, f"line:{f.get('_abs_line') or f.get('line_hint', 0)}")
-        if key not in seen:
-            seen.add(key)
-            unique.append(f)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(f)
+
+    unique = []
+    for key in order:
+        items = groups[key]
+        chosen = choose_category(items)
+        kept = items[0]
+        for item in items:
+            if item.get("category") == chosen:
+                kept = item
+                break
+        alternatives = []
+        for item in items:
+            cat = item.get("category")
+            if cat and cat != kept.get("category") and cat not in alternatives:
+                alternatives.append(cat)
+        if alternatives:
+            kept["also_categories"] = alternatives
+        unique.append(kept)
     return unique
 
 
@@ -141,9 +265,11 @@ def confidence_rank(conf: str) -> int:
 
 
 def build_summary_json(findings: list[dict], results: list[dict],
-                       quarantined: list[dict] | None = None) -> dict:
+                       quarantined: list[dict] | None = None,
+                       example_copies: list[dict] | None = None) -> dict:
     """构建 findings_summary.json。quarantined 为未通过源码校验、已隔离的标记。"""
     quarantined = quarantined or []
+    example_copies = example_copies or []
     by_category: dict[str, list[dict]] = defaultdict(list)
     for f in findings:
         by_category[f.get("category", "unknown")].append(f)
@@ -159,6 +285,7 @@ def build_summary_json(findings: list[dict], results: list[dict],
             "successful_chunks": sum(1 for r in results if r.get("success")),
             "failed_chunks": sum(1 for r in results if not r.get("success")),
             "salvaged_chunks": sum(1 for r in results if r.get("salvaged")),
+            "prescreened_chunks": sum(1 for r in results if r.get("prescreened")),
             "raw_findings_count": sum(
                 len((r.get("parsed") or {}).get("findings", []))
                 + len((r.get("parsed") or {}).get("conjectures", []))
@@ -166,6 +293,7 @@ def build_summary_json(findings: list[dict], results: list[dict],
             ),
             "unique_findings_count": len(findings),
             "quarantined_findings_count": len(quarantined),
+            "example_copy_findings_count": len(example_copies),
             "categories": {k: len(v) for k, v in sorted(by_category.items(), key=lambda x: -len(x[1]))},
             # 解析失败的切片：这些文件的疑点根本没被审计，必须显式列出，否则报告会"看起来全绿"
             "failed_chunk_list": [
@@ -181,6 +309,8 @@ def build_summary_json(findings: list[dict], results: list[dict],
         "findings_by_category": dict(by_category),
         # 单独隔离，绝不混入 findings_by_category：这些 snippet 不在对应源码切片中
         "quarantined_findings": quarantined,
+        # 照抄 Prompt 示例的幻觉：单独归类，仅保留统计，不逐条干扰审阅
+        "example_copy_findings": example_copies,
     }
 
 
@@ -204,10 +334,14 @@ def build_report_md(summary: dict) -> str:
     lines.append(f"| 解析失败 | {s['failed_chunks']} |")
     if s.get("salvaged_chunks"):
         lines.append(f"| 降级抢救（JSON 整体损坏但救出部分结果） | {s['salvaged_chunks']} |")
+    if s.get("prescreened_chunks"):
+        lines.append(f"| 预筛跳过（无安全 sink，未送模型） | {s['prescreened_chunks']} |")
     lines.append(f"| AI 原始标记 | {s['raw_findings_count']} |")
     lines.append(f"| 去重后（通过源码校验） | **{s['unique_findings_count']}** |")
     if s.get("quarantined_findings_count"):
         lines.append(f"| 已隔离（snippet 不在源码中） | **{s['quarantined_findings_count']}** |")
+    if s.get("example_copy_findings_count"):
+        lines.append(f"| 已忽略（照抄 Prompt 示例） | {s['example_copy_findings_count']} |")
     lines.append("")
 
     failed_list = s.get("failed_chunk_list") or []
@@ -237,6 +371,20 @@ def build_report_md(summary: dict) -> str:
             snippet = (f.get("snippet") or "").replace("\n", " ").replace("|", "\\|")[:80]
             status = f.get("snippet_verification") or "not_found"
             lines.append(f"| `{meta.get('file', '')}` | {f.get('category', '')} | {status} | `{snippet}` |")
+        lines.append("")
+
+    example_copies = summary.get("example_copy_findings") or []
+    if example_copies:
+        by_cat: dict[str, int] = defaultdict(int)
+        for f in example_copies:
+            by_cat[f.get("category", "unknown")] += 1
+        cat_text = "、".join(f"{k} {v}" for k, v in sorted(by_cat.items(), key=lambda x: -x[1]))
+        lines.append("## 🧹 已忽略：照抄 Prompt 示例的幻觉")
+        lines.append("")
+        lines.append(
+            f"共 **{len(example_copies)}** 条，疑似模型把 Prompt 里的示例/模板原样抄进 snippet"
+            f"（{cat_text}）。已全部丢弃，不参与可疑点与评分；详细内容见 `findings_summary.json`。"
+        )
         lines.append("")
 
     if s["categories"]:
@@ -274,6 +422,9 @@ def build_report_md(summary: dict) -> str:
                        f"（AI 未给出有效行号，需人工在切片内查找）")
             lines.append(f"- **文件**：{loc}")
             lines.append(f"- **理由**：{f.get('reason', '（未提供）')}")
+            also = f.get("also_categories") or []
+            if also:
+                lines.append(f"- **同一行被模型同时标为**：{', '.join(also)}（已按代码特征优选类别，其余收敛）")
             snippet = f.get("snippet", "")
             if snippet:
                 lines.append(f"- **代码片段**：")
@@ -310,8 +461,9 @@ def main(results: str, output_dir: str):
     accepted = [f for f in flat if f.get("snippet_verified") is not False]
     rejected = [f for f in flat if f.get("snippet_verified") is False]
     unique = deduplicate(accepted)
-    quarantined = deduplicate(rejected)
-    summary = build_summary_json(unique, raw, quarantined)
+    example_copies, other_rejected = partition_rejected(deduplicate(rejected))
+    quarantined = other_rejected
+    summary = build_summary_json(unique, raw, quarantined, example_copies)
     report = build_report_md(summary)
 
     json_path = Path(output_dir) / "findings_summary.json"

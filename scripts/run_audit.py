@@ -550,6 +550,26 @@ def normalize_code(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+# 预筛：切片里连一个高危 sink 都没有时，模型只会照着 Prompt 示例编造可疑点，
+# 直接跳过可同时省下大量 token 和幻觉。词表刻意覆盖全部 category 的典型调用，
+# 宁可多放行（漏筛）也不要误杀真实漏洞。
+SECURITY_SINK_PATTERN = re.compile(
+    r"\b(?:eval|exec)\s*\(|os\.system|subprocess\.(?:call|popen|run|check_output)|"
+    r"\b(?:pickle|marshal)\.loads?\s*\(|yaml\.load\s*\(|"
+    r"hashlib\.(?:md5|sha1|md4)\s*\(|http://|"
+    r"requests\.(?:get|post|put|delete)|urlopen\s*\(|"
+    r"\.execute\s*\(|executemany\s*\(|"
+    r"select\s+.+?\s+from|insert\s+into|update\s+\w+\s+set|delete\s+from|"
+    r"open\s*\(|<script|innerHTML|while\s+True\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def has_security_sink(source: str) -> bool:
+    """切片是否包含值得送模型审计的高危调用；不含则预筛跳过。"""
+    return bool(SECURITY_SINK_PATTERN.search(source or ""))
+
+
 def verify_snippet(snippet: str, source: str) -> str:
     """返回 exact / normalized / empty / not_found。"""
     if not snippet or not snippet.strip():
@@ -562,22 +582,72 @@ def verify_snippet(snippet: str, source: str) -> str:
     return "not_found"
 
 
-def annotate_snippet_verification(parsed: dict, source: str) -> dict[str, int]:
-    """给每条 finding 写入 snippet_verified / snippet_verification。
+def locate_snippet_line(snippet: str, source: str, line_start: int) -> int | None:
+    """返回 snippet 在源码切片中的绝对起始行号；定位不到返回 None。
+
+    模型给的 line_hint 经常是错的（例如直接回填切片起始行），
+    因此只要 snippet 校验通过，就用它在源码里的真实位置覆盖行号。
+    """
+    if not snippet or not snippet.strip():
+        return None
+    idx = source.find(snippet)
+    if idx != -1:
+        return line_start + source.count("\n", 0, idx)
+    # 空白被模型改写时：按归一化后的整行做滑动窗口匹配
+    target = [normalize_code(line) for line in snippet.splitlines()]
+    target = [line for line in target if line]
+    if not target:
+        return None
+    source_lines = [normalize_code(line) for line in source.splitlines()]
+    window = len(target)
+    for i in range(len(source_lines) - window + 1):
+        if source_lines[i:i + window] == target:
+            return line_start + i
+    return None
+
+
+# 模型常照抄 Prompt 里的占位符 CWE-000，这里按类别给确定性映射兜底
+CWE_BY_CATEGORY = {
+    "hardcoded_secret": "CWE-798",
+    "weak_crypto": "CWE-327",
+    "insecure_deserialization": "CWE-502",
+    "command_injection": "CWE-78",
+    "sql_injection": "CWE-89",
+    "weak_transport": "CWE-319",
+    "path_traversal": "CWE-22",
+    "ssrf": "CWE-918",
+    "xss": "CWE-79",
+    "denial_of_service": "CWE-400",
+}
+_INVALID_CWE = {"", "CWE-000", "CWE-0", "CWE-XXX", "N/A", "NONE"}
+
+
+def annotate_snippet_verification(parsed: dict, source: str,
+                                  line_start: int = 1) -> dict[str, int]:
+    """给每条 finding 写入 snippet_verified / snippet_verification / snippet_line。
 
     不在这里静默删除：伪造内容必须留痕，由 export 隔离展示、benchmark 排除。
+    校验通过时用 snippet 的真实位置回填行号，并补齐缺失/无效的 CWE。
     """
     stats = {"verified": 0, "quarantined": 0}
     for finding in parsed.get("findings", []):
         if not isinstance(finding, dict):
             continue
-        status = verify_snippet(str(finding.get("snippet") or ""), source)
+        snippet = str(finding.get("snippet") or "")
+        status = verify_snippet(snippet, source)
         finding["snippet_verification"] = status
         finding["snippet_verified"] = status in ("exact", "normalized")
         if finding["snippet_verified"]:
+            finding["snippet_line"] = locate_snippet_line(snippet, source, line_start)
             stats["verified"] += 1
         else:
+            finding["snippet_line"] = None
             stats["quarantined"] += 1
+
+        category = str(finding.get("category") or "").strip()
+        cwe = str(finding.get("cwe") or "").strip().upper()
+        if category in CWE_BY_CATEGORY and cwe in _INVALID_CWE:
+            finding["cwe"] = CWE_BY_CATEGORY[category]
     return stats
 
 
@@ -624,7 +694,9 @@ def process_one_chunk(
                     arr = parsed.get(arr_key)
                     if isinstance(arr, list):
                         parsed[arr_key] = [x for x in arr if isinstance(x, dict)]
-                snippet_stats = annotate_snippet_verification(parsed, chunk["source_chunk"])
+                snippet_stats = annotate_snippet_verification(
+                    parsed, chunk["source_chunk"], chunk.get("line_start", 1)
+                )
             else:
                 snippet_stats = {"verified": 0, "quarantined": 0}
             result = {
@@ -676,7 +748,7 @@ def process_one_chunk(
               help="YAML 配置文件")
 @click.option("--provider", type=click.Choice(["ollama", "claude", "mock"]), default=None,
               help="覆盖配置里的 provider（mock=本地启发式，无 LLM 后端）")
-@click.option("--prompt", default="code_audit", show_default=True,
+@click.option("--prompt", default="code_audit_v5", show_default=True,
               help="使用哪个提示词模板（prompts/ 下的文件名，不带 .md）")
 @click.option("--output", "-o", required=True, type=click.Path(),
               help="审计结果 JSONL 输出路径")
@@ -789,11 +861,45 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
     success_count = len(done)
     fail_count = 0
 
+    # 预筛：无高危 sink 的切片不送模型，直接落一条空结果（可续跑、可追溯）
+    prescreened = {
+        key: c for key, c in expected.items()
+        if key not in done and not has_security_sink(c.get("source_chunk", ""))
+    }
+    to_audit = {
+        key: c for key, c in expected.items()
+        if key not in done and key not in prescreened
+    }
+    if prescreened:
+        click.echo(f"[INFO] 预筛跳过 {len(prescreened)} 个无安全 sink 的切片（不送模型）")
+
+    def _prescreened_result(c: dict, key: str) -> dict:
+        return {
+            "chunk_meta": {
+                "file": c["file"],
+                "line_start": c["line_start"],
+                "line_end": c["line_end"],
+            },
+            "success": True,
+            "parse_error": None,
+            "parsed": {"findings": []},
+            "raw": None,
+            "attempt": 0,
+            "cache_key": key,
+            "source_sha256": chunk_source_hash(c),
+            "audit_context": audit_context,
+            "snippet_stats": {"verified": 0, "quarantined": 0},
+            "prescreened": True,
+        }
+
     # 按 slices.jsonl 的顺序重写可复用结果，保证输出稳定；失败/过期行全部重跑
     with open(output_path, "w", encoding="utf-8") as f_out:
         for key in expected:
             if key in done:
                 f_out.write(json.dumps(done[key], ensure_ascii=False) + "\n")
+        for key, c in prescreened.items():
+            f_out.write(json.dumps(_prescreened_result(c, key), ensure_ascii=False) + "\n")
+        success_count += len(prescreened)
         f_out.flush()
 
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -802,9 +908,9 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
                     process_one_chunk, c, prov, system_prompt, user_template,
                     retry_times, save_raw, key, audit_context,
                 ): key
-                for key, c in expected.items() if key not in done
+                for key, c in to_audit.items()
             }
-            for fut in tqdm(as_completed(futures), total=len(pending), desc="Auditing"):
+            for fut in tqdm(as_completed(futures), total=len(to_audit), desc="Auditing"):
                 result = fut.result()
                 # 每条都立即 flush：长跑任务被中断时已完成的切片不会丢
                 f_out.write(json.dumps(result, ensure_ascii=False) + "\n")

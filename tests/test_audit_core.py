@@ -2,6 +2,7 @@ import json
 
 import pytest
 import requests
+from click.testing import CliRunner
 
 import run_audit
 from run_audit import (
@@ -87,6 +88,48 @@ def test_snippet_verification_is_strict_but_whitespace_tolerant():
     assert stats == {"verified": 1, "quarantined": 1}
     assert parsed["findings"][0]["snippet_verified"] is True
     assert parsed["findings"][1]["snippet_verified"] is False
+
+
+def test_snippet_line_backfilled_and_cwe_filled():
+    source = "line1\nline2\nmsg_dict = eval(function_args)\nline4\n"
+    parsed = {"findings": [{
+        "category": "command_injection",
+        "snippet": "msg_dict = eval(function_args)",
+        "line_hint": 1,
+        "cwe": "CWE-000",
+    }]}
+    stats = annotate_snippet_verification(parsed, source, line_start=10)
+    assert stats == {"verified": 1, "quarantined": 0}
+    finding = parsed["findings"][0]
+    assert finding["snippet_line"] == 12          # 真实位置，而不是模型给的 line_hint
+    assert finding["cwe"] == "CWE-78"             # 占位符被类别映射覆盖
+
+
+def test_prescreen_detects_security_sinks():
+    assert run_audit.has_security_sink("msg_dict = eval(function_args)") is True
+    assert run_audit.has_security_sink("hashlib.md5(x)") is True
+    assert run_audit.has_security_sink("with open(path) as f:") is True
+    assert run_audit.has_security_sink("print('hello world')\nreturn 42") is False
+
+
+def test_prescreened_chunks_skip_model_call(tmp_path):
+    slices = tmp_path / "slices.jsonl"
+    rows = [
+        {"file": "t/plain.py", "line_start": 1, "line_end": 2,
+         "source_chunk": "print('hi')\nreturn 42\n", "lang": "python"},
+        {"file": "t/danger.py", "line_start": 10, "line_end": 11,
+         "source_chunk": "msg = eval(user_input)\n", "lang": "python"},
+    ]
+    slices.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    output = tmp_path / "audit.jsonl"
+    result = CliRunner().invoke(run_audit.main, [
+        "-s", str(slices), "--provider", "mock", "--prompt", "code_audit_v5", "-o", str(output),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "预筛跳过 1" in result.output
+    produced = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert len(produced) == 2
+    assert sum(1 for r in produced if r.get("prescreened")) == 1
 
 
 class StaticProvider:

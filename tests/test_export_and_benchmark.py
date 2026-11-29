@@ -86,6 +86,79 @@ def test_external_ground_truth_json_and_validation(tmp_path):
         benchmark.load_ground_truth(str(path))
 
 
+def test_export_prefers_verified_snippet_line_and_collapses_categories(tmp_path):
+    row = {
+        "success": True,
+        "chunk_meta": {"file": "x.py", "line_start": 131, "line_end": 280},
+        "parsed": {"findings": [
+            {"category": "command_injection", "snippet": "msg_dict = eval(function_args)",
+             "line_hint": 131, "snippet_verified": True, "snippet_line": 190},
+            {"category": "xss", "snippet": "msg_dict = eval(function_args)",
+             "line_hint": 131, "snippet_verified": True, "snippet_line": 190},
+        ]},
+    }
+    results = tmp_path / "audit.jsonl"
+    results.write_text(json.dumps(row), encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    cli = CliRunner().invoke(export_findings.main, ["-r", str(results), "-o", str(out_dir)])
+    assert cli.exit_code == 0, cli.output
+    summary = json.loads((out_dir / "findings_summary.json").read_text(encoding="utf-8"))
+    assert summary["stats"]["unique_findings_count"] == 1
+    kept = summary["findings_by_category"]["command_injection"][0]
+    assert kept["_abs_line"] == 190                 # 用 snippet 真实位置，而非 line_hint 换算的 261
+    assert kept["also_categories"] == ["xss"]       # 同一行的其它类别被收敛记录
+
+
+def test_export_prefers_snippet_matching_category(tmp_path):
+    # 模型把 eval() 首选报成 sql_injection，但片段特征应优选 command_injection
+    row = {
+        "success": True,
+        "chunk_meta": {"file": "x.py", "line_start": 131, "line_end": 280},
+        "parsed": {"findings": [
+            {"category": "sql_injection", "cwe": "CWE-89",
+             "snippet": "msg_dict = eval(function_args)",
+             "line_hint": 131, "snippet_verified": True, "snippet_line": 190},
+            {"category": "command_injection", "cwe": "CWE-78",
+             "snippet": "msg_dict = eval(function_args)",
+             "line_hint": 131, "snippet_verified": True, "snippet_line": 190},
+        ]},
+    }
+    results = tmp_path / "audit.jsonl"
+    results.write_text(json.dumps(row), encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    cli = CliRunner().invoke(export_findings.main, ["-r", str(results), "-o", str(out_dir)])
+    assert cli.exit_code == 0, cli.output
+    summary = json.loads((out_dir / "findings_summary.json").read_text(encoding="utf-8"))
+    assert summary["stats"]["unique_findings_count"] == 1
+    kept = summary["findings_by_category"]["command_injection"][0]
+    assert kept["cwe"] == "CWE-78"
+    assert kept["also_categories"] == ["sql_injection"]
+
+
+def test_export_separates_example_copies_from_real_quarantine(tmp_path):
+    row = result_row([
+        {"category": "hardcoded_secret", "snippet": "sk_live_xxx", "line_hint": 5,
+         "snippet_verified": False, "snippet_verification": "not_found"},
+        {"category": "xss", "snippet": "logger.info('user logged in successfully')", "line_hint": 6,
+         "snippet_verified": False, "snippet_verification": "not_found"},
+    ])
+    results = tmp_path / "audit.jsonl"
+    results.write_text(json.dumps(row), encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    cli = CliRunner().invoke(export_findings.main, ["-r", str(results), "-o", str(out_dir)])
+    assert cli.exit_code == 0, cli.output
+    summary = json.loads((out_dir / "findings_summary.json").read_text(encoding="utf-8"))
+    assert summary["stats"]["example_copy_findings_count"] == 1
+    assert summary["stats"]["quarantined_findings_count"] == 1
+    assert len(summary["example_copy_findings"]) == 1
+    report = (out_dir / "findings_report.md").read_text(encoding="utf-8")
+    assert "已忽略：照抄 Prompt 示例的幻觉" in report
+    assert "sk_live_xxx" not in report  # 示例复制只在统计里，不逐条打扰审阅
+
+
 def test_benchmark_empty_results_does_not_divide_by_zero(tmp_path):
     results = tmp_path / "empty.jsonl"
     results.write_text("", encoding="utf-8")
