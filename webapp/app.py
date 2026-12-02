@@ -891,6 +891,8 @@ def run_detail(name: str) -> dict[str, Any]:
     if not manifest.get("target"):
         source_reason = "该 run 为旧格式，缺少 run_manifest.json 或 target；重跑可启用源码定位"
     report = ""
+    detail_status = manifest.get("status") or ("ok" if summary else "unknown")
+    detail_error = manifest.get("error")
     report_path = run_dir / "findings_report.md"
     if report_path.exists():
         report = report_path.read_text(encoding="utf-8", errors="replace")
@@ -910,6 +912,8 @@ def run_detail(name: str) -> dict[str, Any]:
         },
         "has_source": bool(manifest.get("target")),
         "source_unavailable_reason": source_reason,
+        "status": detail_status,
+        "error": detail_error,
         "benchmark": _read_benchmark(run_dir),
     }
 
@@ -1373,7 +1377,8 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         status = "ok" if returncode == 0 else "failed"
         job["status"] = status
         # 扫描结束 → 如果有上传目录，清理掉（run_all 进程返回后不再访问 target）
-        if job.get("upload_id") and not job.get("_upload_cleaned"):
+        if job.get("upload_id") and not job.get("_upload_cleaned") and status == "ok":
+            # 只在成功时清理：失败时保留上传目录，用户可以直接重试同一份输入
             _cleanup_upload_if_match(job["upload_id"])
             job["_upload_cleaned"] = True
     manifest = _read_json(run_dir / "run_manifest.json") or {}
@@ -1386,6 +1391,9 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         stage = "export" if status == "running" else "done"
     elif (run_dir / "audit_results.jsonl").exists():
         stage = "audit"
+    elif status in ("failed", "stopped", "partial"):
+        # 失败时不要继续显示"切片中"：那会让用户以为还在跑
+        stage = "failed"
     else:
         stage = "slice"
     return {
@@ -1399,7 +1407,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         "failed": failed,
         "percent": round(done / total * 100, 1) if total else 0,
         "started_at": job["started_at"],
-        "error": job.get("error"),
+        "error": job.get("error") or manifest.get("error"),
     }
 
 

@@ -799,3 +799,18 @@ def test_old_summary_quality_endpoint_has_fallback(tmp_path, monkeypatch):
     assert data["quality"]["chunks"]["total"] == 1
     assert data["quality"]["review"]["pending"] == 1
     assert data["skipped"] == []
+
+
+def test_run_detail_exposes_failure_reason(tmp_path, monkeypatch):
+    """失败的 run 必须在 API 里直接给出 status/error，界面才能显示原因而不是 unknown。"""
+    monkeypatch.setattr(webapp, "RUNS_DIR", tmp_path)
+    run_dir = _make_run(tmp_path)
+    manifest = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    manifest.update({"status": "failed", "error": "audit 门控失败：Ollama 预检失败"})
+    (run_dir / "run_manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+    detail = client.get("/api/runs/run_a").json()
+    assert detail["status"] == "failed"
+    assert "Ollama 预检失败" in detail["error"]
+    assert detail["manifest"]["status"] == "failed"

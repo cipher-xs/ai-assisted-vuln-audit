@@ -139,3 +139,18 @@ def test_baseline_rows_are_benchmark_compatible(tmp_path):
         for finding in row["parsed"]["findings"]:
             assert finding["snippet_verified"] is True
             assert finding["snippet_line"], finding
+
+def test_php_sinks_are_detected():
+    """回归 CVE-2026-124079：Laravel Artisan::call 拼接变量必须被规则命中。"""
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    vulnerable = (
+        "    public function handle()\n"
+        "    {\n"
+        "        Artisan::call($this->task['task_command'] . ' ' . $this->task['id']);\n"
+        "    }\n"
+    )
+    found = run_baseline.scan_slice(vulnerable, rules)
+    assert any(f["category"] == "command_injection" for f in found), found
+    # 常量参数不算注入
+    safe = "Artisan::call('rconfig:download-task');\n"
+    assert run_baseline.scan_slice(safe, rules) == []

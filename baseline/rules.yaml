@@ -38,6 +38,22 @@ rules:
       \brt\.exec\s*\(\s*"[^"]*"\s*\+|new\s+ProcessBuilder\s*\(\s*[A-Za-z_]\w*\s*,|syscall\.Exec\s*\(
     rationale: 用户可控参数进入进程创建 API
 
+  - id: B-PHP-CMD-01
+    category: command_injection
+    cwe: CWE-78
+    # Laravel/PHP 的命令拼接形态：Artisan::call(变量) 与反引号执行。
+    # 真实回归：CVE-2026-124079 就是 Artisan::call($this->task['task_command'] . ' ' . $id)。
+    pattern: >-
+      Artisan::call\s*\([^)\n]*\$|`[^`\n]*\$[^`\n]*`
+    rationale: 框架命令执行入口（Artisan::call / 反引号）收到变量参数
+
+  - id: B-PHP-CMD-02
+    category: command_injection
+    cwe: CWE-78
+    pattern: >-
+      \b(?:shell_exec|exec|system|passthru|popen|proc_open)\s*\([^)\n]*\$
+    rationale: PHP 命令执行函数接收变量参数
+
   - id: B-CRYPTO-01
     category: weak_crypto
     cwe: CWE-327

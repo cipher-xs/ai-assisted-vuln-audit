@@ -36,7 +36,7 @@ const REASON_TEXT = {
   tool_misreport: '工具误报', other: '其它',
 };
 const GROUP_TEXT = { unique: '待核验', quarantined: '已隔离（snippet 未定位）', example_copy: '照抄示例' };
-const STAGE_TEXT = { slice: '切片中', audit: '模型审计中', export: '导出报告中', done: '已完成' };
+const STAGE_TEXT = { slice: '切片中', audit: '模型审计中', export: '导出报告中', done: '已完成', failed: '已失败' };
 const PROVIDER_LABEL = {
   mock: 'mock · 秒级演示',
   ollama: 'ollama · 本地模型',
@@ -305,10 +305,15 @@ function renderRunHeader(detail) {
   pill.className = `state-pill${status === 'ok' ? ' ok' : status === 'partial' ? ' warn' : status === 'failed' ? ' bad' : ''}`;
 
   const target = m.target ? basename(m.target) : '历史记录（源码定位不可用）';
-  $('run-meta').replaceChildren(
+  const rows = [
     h('div', {}, `目标目录：${target}`),
     h('div', {}, `开始 ${m.started_at || '-'} · 结束 ${m.finished_at || '-'}`),
-  );
+  ];
+  if (m.error) {
+    // 失败原因必须直接可见：否则用户只会看到"切片中 0/1"以为还在跑
+    rows.push(h('div', { style: 'color:#f87171;white-space:pre-wrap' }, `失败原因：${m.error}`));
+  }
+  $('run-meta').replaceChildren(...rows);
   renderRunChips();
 }
 
@@ -1056,9 +1061,11 @@ function startPolling(jobId) {
       renderJob(job);
       if (job.status !== 'running') {
         clearInterval(state.pollTimer);
-        toast(`扫描 ${job.run_name || ''} 结束：${job.status}`);
+        const suffix = job.error ? `：${String(job.error).slice(0, 160)}` : '';
+        toast(`扫描 ${job.run_name || ''} 结束：${job.status}${suffix}`);
         await loadRuns();
-        if (job.status === 'ok') selectRun(job.run_name);
+        // 失败也要选中该 run：否则详情页停在"unknown / 切片中"，看不到失败原因
+        if (job.run_name) selectRun(job.run_name);
       }
     } catch (e) {
       clearInterval(state.pollTimer);
