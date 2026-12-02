@@ -313,6 +313,14 @@ function renderRunHeader(detail) {
     // 失败原因必须直接可见：否则用户只会看到"切片中 0/1"以为还在跑
     rows.push(h('div', { style: 'color:#f87171;white-space:pre-wrap' }, `失败原因：${m.error}`));
   }
+  const auditStep = (m.steps || {}).audit || {};
+  const audited = auditStep.success_count ?? null;
+  const prescreened = auditStep.prescreened_count ?? null;
+  if (prescreened > 0 && (audited === 0 || audited === null)) {
+    // "ok + 0 条"很容易被读成"没漏洞"，实际是模型一片都没看
+    rows.push(h('div', { style: 'color:#fbbf24' },
+      `⚠ 本次 0 个切片送模型（${prescreened} 个切片被预筛跳过），结果不代表代码安全，请检查预筛规则或改用确定性基线。`));
+  }
   $('run-meta').replaceChildren(...rows);
   renderRunChips();
 }

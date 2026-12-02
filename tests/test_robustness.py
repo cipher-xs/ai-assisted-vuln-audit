@@ -107,7 +107,8 @@ import app as webapp
 counter = Path(sys.argv[2])
 lockdir = Path(sys.argv[3])
 for _ in range(20):
-    with webapp._reviews_file_lock(lockdir):
+    # 超时放宽：本用例验证的是互斥，不是 5 秒内必须拿到锁（满载时 2 个进程会抢）
+    with webapp._reviews_file_lock(lockdir, timeout=60):
         value = int(counter.read_text()) if counter.exists() else 0
         time.sleep(0.001)          # 放大竞争窗口
         counter.write_text(str(value + 1))

@@ -154,3 +154,6 @@ def test_php_sinks_are_detected():
     # 常量参数不算注入
     safe = "Artisan::call('rconfig:download-task');\n"
     assert run_baseline.scan_slice(safe, rules) == []
+    # 修复版：命令名是常量，仅数组参数里出现变量，不能误报
+    fixed = "Artisan::call(self::RUN_COMMAND, ['taskid' => [$taskId]]);\n"
+    assert run_baseline.scan_slice(fixed, rules) == [], run_baseline.scan_slice(fixed, rules)

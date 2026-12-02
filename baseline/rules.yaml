@@ -44,7 +44,7 @@ rules:
     # Laravel/PHP 的命令拼接形态：Artisan::call(变量) 与反引号执行。
     # 真实回归：CVE-2026-124079 就是 Artisan::call($this->task['task_command'] . ' ' . $id)。
     pattern: >-
-      Artisan::call\s*\([^)\n]*\$|`[^`\n]*\$[^`\n]*`
+      Artisan::call\s*\(\s*\$|`[^`\n]*\$[^`\n]*`
     rationale: 框架命令执行入口（Artisan::call / 反引号）收到变量参数
 
   - id: B-PHP-CMD-02

@@ -118,6 +118,36 @@ strong_sinks:
     test_match: ["importlib.import_module(user_mod)", "ctypes.CDLL(user_path)"]
     test_no_match: ["import importlib"]
 
+  - id: S11
+    pattern: 'Artisan::call\s*\(\s*\$'
+    languages: [php]
+    category: command_injection
+    cwe: CWE-78
+    reason: Laravel Artisan::call 以变量作为命令名（CVE-2026-124079 形态），可用于任意命令分发
+    false_positive_risk: 低
+    test_match: ["Artisan::call($this->task['task_command'] . ' ' . $this->task['id']);"]
+    test_no_match: ["Artisan::call('rconfig:download-task');"]
+
+  - id: S12
+    pattern: '\b(?:shell_exec|passthru|popen|proc_open)\s*\('
+    languages: [php]
+    category: command_injection
+    cwe: CWE-78
+    reason: PHP 命令执行函数，参数可控时可直接执行系统命令
+    false_positive_risk: 低
+    test_match: ["shell_exec($cmd)", "proc_open($command, $descriptors, $pipes)"]
+    test_no_match: ["shell_exec 已禁用"]
+
+  - id: S13
+    pattern: '`[^`\n]*\$'
+    languages: [php]
+    category: command_injection
+    cwe: CWE-78
+    reason: 反引号执行 shell 命令，变量插值即命令注入
+    false_positive_risk: 中
+    test_match: ["$out = `ls $dir`;"]
+    test_no_match: ["$out = `ls -la`;"]
+
 weak_sinks:
   - id: W01
     pattern: 'hashlib\.(?:md5|sha1|md4)\s*\(|Crypto\.MD5\s*\(|Crypto\.SHA\s*\('
