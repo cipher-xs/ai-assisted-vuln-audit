@@ -28,21 +28,25 @@ repo/
 │   ├── code_audit_v6.md              ← 实验版 Prompt（负例抽象化；实测召回退化，未采用）
 │   ├── code_audit.md                 ← 通用代码审计 Prompt（扫一遍标疑点）
 │   ├── vulnerability_conjecture.md   ← 漏洞猜想 Prompt（盯住一块猜怎么打）
-│   └── codeql_rule_gen.md            ← CodeQL 规则生成 Prompt
+│   ├── codeql_rule_gen.md            ← CodeQL 规则生成 Prompt
+│   └── prescreen_rules.yaml          ← 高危调用预筛规则（命中才送模型）
 ├── scripts/
 │   ├── slice_source.py               ← 源码切片器
 │   ├── run_audit.py                  ← 把切片喂给 AI（Ollama / Claude / DeepSeek / mock）
 │   ├── export_findings.py            ← 导出可疑点清单（JSON + Markdown）
+│   ├── export_reviews.py             ← 按复核状态导出（派生视图，可随时重算）
 │   ├── benchmark.py                  ← 质量度量基线（Recall / Precision / F1 / 分类别指标）
 │   └── run_all.py                    ← 一键入口：slice → audit → export → benchmark 全链路编排
 ├── webapp/                           ← 可视化平台（本地 FastAPI + 原生单页）
 │   ├── app.py                        ← 后端 API
-│   └── static/index.html · app.js    ← 前端
+│   └── static/index.html · app.js · style.css  ← 前端
 ├── tests/
 │   ├── test_audit_core.py            ← 核心逻辑（缓存、校验、预筛）
 │   ├── test_export_and_benchmark.py  ← 导出与 benchmark
 │   ├── test_slice_and_pipeline.py    ← 切片与全链路 mock
-│   └── test_webapp.py                ← 可视化平台 API 与安全
+│   ├── test_webapp.py                ← 可视化平台 API 与安全
+│   ├── test_review_export.py         ← 复核结果导出
+│   └── test_live_providers.py        ← 真实 Provider 冒烟测试（默认跳过）
 └── experiments/
     ├── template.md                   ← 单次实验日志模板
     └── runs/                         ← 每次实验的运行数据（.gitignore 已忽略）
