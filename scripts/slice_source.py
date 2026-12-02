@@ -147,7 +147,7 @@ def main(target: str, output: str | None, config: str | None, max_lines: int,
 
     # 可选：加载 YAML 配置覆盖默认值
     # 默认只面向后端/服务端语言，跳过前端 JS/TS（7B 模型容易在前端瞎凑漏洞）
-    include_ext = [".py", ".go", ".java", ".rb", ".php", ".c", ".cpp", ".rs"]
+    include_ext = [".py", ".go", ".java", ".kt", ".scala", ".rb", ".php", ".cs", ".c", ".cpp", ".rs"]
     exclude_dir = [
         "vendor", "node_modules", ".git", "build", "dist", "tests", "__pycache__",
         "static", "templates", "public", "assets", "client", "frontend", ".next", ".nuxt",

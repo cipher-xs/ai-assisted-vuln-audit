@@ -1,0 +1,332 @@
+# ========== 高危调用预筛规则库 ==========
+# 设计原则：宁可多放行（漏筛）也不要误杀真实漏洞。
+#   命中强/弱/上下文依赖 任一 = 切片送模型；全部不命中 = 预筛跳过（不送模型）。
+#   白名单命中 = 仍送模型，但日志里记录一次，方便调试"为什么这个切片被放过了"。
+# 结构：
+#   strong_sinks    — 命中即 100% 送模型。调用本身就是漏洞（eval、os.system shell=True、yaml.load 无 Loader…）
+#   weak_sinks      — 命中即送模型，但有少量安全用法（hashlib.md5、requests.get 可能是合法外部请求）
+#   context_sinks   — 命中送模型，LLM 判断参数来源（open 拼接、pathlib、os.environ…）
+#   whitelist_sinks — 命中也送模型（不拦截），仅日志记录。用于识别"安全调用被预筛命中"场景
+#
+# 每条规则字段：
+#   id          唯一标识符（S01/W01/C01/N01）
+#   pattern     Python re.compile 兼容的正则
+#   languages   适用语言标签（python/go/java/ruby/php/cpp/rust/any）
+#   category    对应 Prompt 的 category（command_injection / insecure_deserialization / ...）
+#   cwe         建议 CWE 编号
+#   reason      这条规则判定漏洞的核心理由
+#   false_positive_risk  误放行风险等级（极低/低/中/高）
+#   test_match  应命中的最小测试样例（列表）
+#   test_no_match 不应命中的最小测试样例（列表）
+
+strong_sinks:
+  - id: S01
+    pattern: '\b(?:eval|exec)\s*\('
+    languages: [python, javascript, ruby, php]
+    category: command_injection
+    cwe: CWE-95
+    reason: eval/exec 可执行任意表达式/语句，无论参数来源是否可控都属于高危模式
+    false_positive_risk: 极低
+    test_match: ["eval(user_input)", "exec('import os')"]
+    test_no_match: ["result = 1 + 1"]
+
+  - id: S02
+    pattern: 'os\.system\s*\(|os\.popen\s*\('
+    languages: [python]
+    category: command_injection
+    cwe: CWE-78
+    reason: 直接执行 shell 命令
+    false_positive_risk: 极低
+    test_match: ["os.system('ls')", "os.popen(cmd)"]
+    test_no_match: ["import os"]
+
+  - id: S03
+    pattern: 'subprocess\.(?:call|Popen|run|check_output|check_call|getoutput)\b.*shell\s*=\s*True'
+    languages: [python]
+    category: command_injection
+    cwe: CWE-78
+    reason: shell=True 允许 shell 解析参数，参数可控时可 command injection
+    false_positive_risk: 低
+    test_match: ["subprocess.run(x, shell=True)", "subprocess.call(cmd, shell=True)"]
+    test_no_match: ["subprocess.run(['ls'])", "subprocess.Popen(['ls'])"]
+
+  - id: S04
+    pattern: '(?:pickle|marshal|dill)\.loads?\s*\('
+    languages: [python]
+    category: insecure_deserialization
+    cwe: CWE-502
+    reason: pickle/marshal/dill 反序列化可执行任意代码，无论来源
+    false_positive_risk: 低
+    test_match: ["pickle.loads(untrusted_bytes)", "marshal.loads(data)"]
+    test_no_match: ["import pickle", "pickle.dumps(obj)"]
+
+  - id: S05
+    pattern: 'yaml\.load\s*\(\s*(?!.*SafeLoader|.*safe_load|FullLoader|Loader)'
+    languages: [python]
+    category: insecure_deserialization
+    cwe: CWE-502
+    reason: yaml.load 无 SafeLoader/FullLoader 参数时可执行对象标记（YAML 炸弹）
+    false_positive_risk: 低
+    test_match: ["yaml.load(user_yaml)", "yaml.load(text)"]
+    test_no_match: ["yaml.safe_load(user_yaml)", "yaml.load(x, Loader=yaml.SafeLoader)", "yaml.full_load(x)"]
+  - id: S06
+    pattern: 'Runtime\.getRuntime\(\)\.exec|new\s+ProcessBuilder|ProcessBuilder\s*\('
+    languages: [java]
+    category: command_injection
+    cwe: CWE-78
+    reason: Java 原生命令执行 API
+    false_positive_risk: 极低
+    test_match: ["Runtime.getRuntime().exec(user_input)", "new ProcessBuilder(cmd)"]
+    test_no_match: ["System.out.println('hi')"]
+  - id: S07
+    pattern: 'exec\.Command\s*\(|syscall\.Exec\s*\('
+    languages: [go]
+    category: command_injection
+    cwe: CWE-78
+    reason: Go 原生命令执行
+    false_positive_risk: 低
+    test_match: ["exec.Command('ls', user_input)", "exec.CommandContext(ctx, cmd)"]
+    test_no_match: ["fmt.Println('hi')"]
+
+  - id: S08
+    pattern: 'ObjectInputStream\s*\(|XMLDecoder\s*\(|\.readObject\s*\('
+    languages: [java]
+    category: insecure_deserialization
+    cwe: CWE-502
+    reason: Java 原生反序列化，readObject 钩子可执行任意代码
+    false_positive_risk: 低
+    test_match: ["new ObjectInputStream(is)", "ois.readObject()"]
+    test_no_match: ["new FileInputStream(f)"]
+
+  - id: S09
+    pattern: 'xml\.etree\..*fromstring\s*\(|lxml\..*fromstring\s*\(|xml\.etree\.ElementTree\..*parse'
+    languages: [python]
+    category: xxe
+    cwe: CWE-611
+    reason: 标准库 xml.etree 默认解析器可加载外部 DTD，存在 XXE 风险
+    false_positive_risk: 低
+    test_match: ["etree.fromstring(user_xml)", "etree.parse(stream)"]
+    test_no_match: ["etree.tostring(elem)"]
+
+  - id: S10
+    pattern: 'importlib\.import_module\s*\(|__import__\s*\(|ctypes\.(?:CDLL|WinDLL|windll)'
+    languages: [python]
+    category: command_injection
+    cwe: CWE-78
+    reason: 动态加载模块/DLL，参数可控时可加载恶意二进制
+    false_positive_risk: 低
+    test_match: ["importlib.import_module(user_mod)", "ctypes.CDLL(user_path)"]
+    test_no_match: ["import importlib"]
+
+weak_sinks:
+  - id: W01
+    pattern: 'hashlib\.(?:md5|sha1|md4)\s*\(|Crypto\.MD5\s*\(|Crypto\.SHA\s*\('
+    languages: [python]
+    category: weak_crypto
+    cwe: CWE-327
+    reason: md5/sha1/md4 已被密码学社区破解，不应用于安全场景
+    false_positive_risk: 中
+    test_match: ["hashlib.md5(data).hexdigest()", "hashlib.sha1(password)"]
+    test_no_match: ["hashlib.sha256(data)"]
+
+  - id: W02
+    pattern: 'http://'
+    languages: [any]
+    category: weak_transport
+    cwe: CWE-319
+    reason: URL 使用 http:// 明文传输，应改为 https://
+    false_positive_risk: 极低
+    test_match: ['url = "http://api.example.com"']
+    test_no_match: ['url = "https://api.example.com"']
+
+  - id: W03
+    pattern: 'requests\.(?:get|post|put|delete|patch|request|head|options)\s*\('
+    languages: [python]
+    category: ssrf
+    cwe: CWE-918
+    reason: SSRF 候选——参数可能来自用户可控输入
+    false_positive_risk: 中
+    test_match: ["requests.get(user_url)", "requests.post(url, data=x)"]
+    test_no_match: ["import requests"]
+
+  - id: W04
+    pattern: 'urllib\.request\.(?:urlopen|urlretrieve|build_opener|install_opener)'
+    languages: [python]
+    category: ssrf
+    cwe: CWE-918
+    reason: 同 W03
+    false_positive_risk: 中
+    test_match: ["urlopen(user_url)", "urllib.request.urlretrieve(url, path)"]
+    test_no_match: ["import urllib.request"]
+
+  - id: W05
+    pattern: 'db\.(?:Query|Exec|Prepare|Raw|ExecContext)\s*\(|Rows\.Scan'
+    languages: [go]
+    category: sql_injection
+    cwe: CWE-89
+    reason: Go database/sql 执行 SQL，需人工判断是否参数化
+    false_positive_risk: 中
+    test_match: ["db.Exec(sql + x)", "db.Query('SELECT * FROM t')"]
+    test_no_match: ["db.Ping()"]
+
+  - id: W06
+    pattern: 'Statement\s+\w+\s*=|\.executeQuery\s*\(|\.executeUpdate\s*\(|\.execute\s*\(|PreparedStatement|\.prepareStatement\s*\('
+    languages: [java]
+    category: sql_injection
+    cwe: CWE-89
+    reason: Java JDBC 执行 SQL
+    false_positive_risk: 中（PreparedStatement 安全但 Statement 不安全）
+    test_match: ["st.executeQuery('SELECT * FROM users')", "ps = conn.prepareStatement(sql)"]
+    test_no_match: ["conn.createStatement()"]
+
+  - id: W07
+    pattern: '<script\b|innerHTML\s*=|outerHTML\s*=|document\.write\s*\(|Response\.write.*script'
+    languages: [javascript, html, any]
+    category: xss
+    cwe: CWE-79
+    reason: HTML 注入 / XSS 候选
+    false_positive_risk: 低
+    test_match: ['"<script>" + user_input', "elem.innerHTML = x"]
+    test_no_match: ["html = '<div></div>'"]
+
+  - id: W08
+    pattern: '\.execute\s*\(\s*[A-Za-z_]|\.executeQuery\s*\(\s*[A-Za-z_]|executemany\s*\('
+    languages: [python]
+    category: sql_injection
+    cwe: CWE-89
+    reason: Python DB-API 执行 SQL（cursor.execute / conn.execute / ORM execute）
+    false_positive_risk: 中（ORM execute 大多安全）
+    test_match: ["cursor.execute(sql)", "conn.executemany(stmt, rows)"]
+    test_no_match: ["session.commit()"]
+
+context_sinks:
+  - id: C01
+    pattern: '\bopen\s*\('
+    languages: [python]
+    category: path_traversal
+    cwe: CWE-22
+    reason: Python open() 本身安全，但 path 参数可能来自用户拼接——LLM 判断
+    false_positive_risk: 高（很多正常业务 open 内部文件）
+    test_match: ["open(path, 'r')", "with open(user_file) as f:"]
+    test_no_match: ["pathlib.Path('x')"]
+
+  - id: C02
+    pattern: '(?:pathlib\.)?Path\s*\(.*\)\s*\/|pathlib\.Path|Path\s*\(\s*f["\x27]'
+    languages: [python]
+    category: path_traversal
+    cwe: CWE-22
+    reason: pathlib.Path 路径拼接，可能产生路径穿越
+    false_positive_risk: 中
+    test_match: ["Path(user_dir) / file", "Path(f'../{x}')"]
+    test_no_match: ["Path.cwd()"]
+
+  - id: C03
+    pattern: 'os\.environ\[.*\]|getenv\s*\(|configparser\..*read|dotenv'
+    languages: [python]
+    category: secret_exposure
+    cwe: CWE-798
+    reason: 硬编码环境变量读取（但正常业务也大量使用环境变量）
+    false_positive_risk: 高
+    test_match: ['os.environ["API_KEY"]', "os.getenv('DB_PASS')"]
+    test_no_match: ["import os"]
+
+  - id: C04
+    pattern: '(?:shutil|os)\.(?:rmtree|remove|unlink|rename|replace)\s*\('
+    languages: [python]
+    category: path_traversal
+    cwe: CWE-22
+    reason: 文件删除/重命名的路径参数可能可控
+    false_positive_risk: 中
+    test_match: ["os.remove(user_path)", "shutil.rmtree(dir)"]
+    test_no_match: ["os.path.exists(p)"]
+
+  - id: C05
+    pattern: '\bwhile\s+True\b|\bwhile\s*\(\s*1\s*\)|itertools\.count\s*\(|for\s+\w+\s+in\s+iter\(.*None'
+    languages: [python]
+    category: denial_of_service
+    cwe: CWE-400
+    reason: 无限循环可能 DoS（但后台守护进程正常需要无限循环）
+    false_positive_risk: 高
+    test_match: ["while True:", "for i in itertools.count():"]
+    test_no_match: ["while x < 10:"]
+
+  - id: C06
+    pattern: 'os\.OpenFile\s*\(|os\.Open\s*\(|os\.Create\s*\(|os\.Remove\s*\(|ioutil\.ReadFile\s*\(|os\.ReadFile\s*\('
+    languages: [go]
+    category: path_traversal
+    cwe: CWE-22
+    reason: Go 文件操作的路径参数可能可控
+    false_positive_risk: 中
+    test_match: ["os.Open(user_path)", "os.Remove(file)"]
+    test_no_match: ["os.Exit(0)"]
+
+  - id: C07
+    pattern: 'new\s+File\s*\(|Files\.readAllBytes|Paths\.get\s*\(|FileInputStream\s*\(|FileOutputStream\s*\('
+    languages: [java]
+    category: path_traversal
+    cwe: CWE-22
+    reason: Java 文件操作
+    false_positive_risk: 中
+    test_match: ["new File(user_dir, filename)", "Files.readAllBytes(p)"]
+    test_no_match: ["java.io.File"]
+
+  - id: C08
+    pattern: 'net\.Dial\s*\(|http\.Get\s*\(|http\.Post\s*\(|http\.NewRequest\s*\(|httputil\.ReverseProxy'
+    languages: [go]
+    category: ssrf
+    cwe: CWE-918
+    reason: Go 网络请求，url 参数可能可控
+    false_positive_risk: 中
+    test_match: ["http.Get(user_url)", "net.Dial('tcp', addr)"]
+    test_no_match: ["net.Listen('tcp', ':8080')"]
+
+  - id: C09
+    pattern: '(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|token)\s*[:=]\s*["\x27][^"\x27\s]{6,}["\x27]'
+    category: hardcoded_secret
+    cwe: CWE-798
+    reason: 变量名为密钥类且直接赋值为字符串字面量，可能是硬编码凭据
+    false_positive_risk: 中
+    test_match: ["DB_PASSWORD = 'supersecret'", 'api_key = "sk_live_1234567890"']
+    test_no_match: ["password = load_password()", "token = os.environ['TOKEN']"]
+
+  - id: C10
+    pattern: '-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}'
+    category: hardcoded_secret
+    cwe: CWE-798
+    reason: 私钥头或常见云平台/代码托管 Token 前缀，通常属于硬编码凭据
+    false_positive_risk: 低
+    test_match: ["-----BEGIN RSA PRIVATE KEY-----", "AKIAIOSFODNN7EXAMPLE"]
+    test_no_match: ["-----BEGIN PUBLIC KEY-----"]
+
+# ========== 白名单（识别安全调用，命中后日志记录但仍送模型） ==========
+# 目的：让调试时能知道"这条切片被放过是因为 yaml.safe_load 被 W05 命中了"
+whitelist_sinks:
+  - id: N01
+    pattern: 'yaml\.safe_load\s*\(|yaml\.full_load\s*\(|yaml\.safe_dump\s*\('
+    reason: PyYAML safe_load/full_load 不会执行任意对象标记，安全
+    test_match: ["yaml.safe_load(x)", "yaml.full_load(y)"]
+    test_no_match: ["yaml.load(x)"]
+
+  - id: N02
+    pattern: 'subprocess\.(?:run|call|Popen)\s*\(\s*\[\s*["\x27][^"\x27]+["\x27]'
+    reason: 列表形式 subprocess 默认 shell=False，参数不会被 shell 解析
+    test_match: ["subprocess.run(['ls', '-la'])", "subprocess.call(['echo', 'hi'])"]
+    test_no_match: ["subprocess.run(x)"]
+
+  - id: N03
+    pattern: '(?:pickle|marshal|dill)\.dumps\s*\('
+    reason: dumps 是序列化（写入），loads 才是反序列化（读取执行）
+    test_match: ["pickle.dumps(obj)"]
+    test_no_match: ["pickle.loads(data)"]
+
+  - id: N04
+    pattern: '\bjson\.(?:loads|dumps)\s*\(|json\.Unmarshal\s*\(|gob\.NewDecoder\s*\('
+    reason: Python/Go/Rust 的 JSON/gob 反序列化是安全的，不会执行代码
+    test_match: ["json.loads(data)", "json.Unmarshal(bs, &obj)"]
+    test_no_match: ["pickle.loads(data)"]
+
+  - id: N05
+    pattern: 'hashlib\.(?:sha256|sha384|sha512|sha224)\s*\(|bcrypt\.|argon2\.|scrypt\s*\('
+    reason: 强加密/密码哈希，是安全调用
+    test_match: ["hashlib.sha256(password)", "bcrypt.hashpw(pw, salt)"]
+    test_no_match: ["hashlib.md5(data)"]

@@ -1,33 +1,57 @@
 # ========== 运行模式选择 ==========
-provider: ollama              # ollama | claude
+# 本文件是模板：复制为 config/config.yaml 后按需修改；
+# config.yaml 已在 .gitignore 中忽略，不要提交本地配置。
+# 默认 prompt=code_audit_v5f（英文，~1560 token），能完整塞进 5120 num_ctx。
+provider: ollama              # ollama | claude | deepseek | mock
+
 # ollama 本地模型
 ollama:
   host: http://localhost:11434
-  model: codellama:13b        # 推荐 13B（约 7.4GB）；低内存可退 codellama:7b（约 3.8GB）
-  timeout_seconds: 1200       # 13B 单切片 1-5 分钟
-  num_predict: 1024           # 单次最大生成 token；prompt 已占 2-3.5k，留 1024 给输出
-  num_ctx: 5120               # 13B 在 16GB 机器上实测上限（6144 OOM）；7B 可到 6144
-  keep_alive: 30m             # 模型常驻时长；长跑多个切片时避免反复加载（13B 重载要几十秒）
-# claude 远程 API
+  model: qwen2.5-coder:7b     # 代码理解优于 codellama:7b；13B 可改回 codellama:13b
+  timeout_seconds: 1200       # 单次请求超时；13B 纯 CPU/部分 GPU 下单切片 1-5 分钟
+  num_predict: 1024           # 单次最大生成 token；其余留给 prompt+源码
+  num_ctx: 5120               # 13B 在 16GB 机器上实测上限（6144 直接 OOM）
+  keep_alive: 30m             # 模型常驻时长，避免反复加载
+
+# claude 远程 API（mock 模式可忽略）
+# 注意：会把源码切片与 Prompt 上传到 api.anthropic.com，敏感代码请改用 ollama/mock。
+# 密钥只放环境变量（export ANTHROPIC_API_KEY=...），不要写明文或提交仓库。
 claude:
-  api_key: ${ANTHROPIC_API_KEY}   # 支持 .env 环境变量
+  api_key: ${ANTHROPIC_API_KEY}
   model: claude-sonnet-4-20250514
   timeout_seconds: 180
   max_tokens: 4096
+  retry_times: 2              # 429/5xx/超时自动重试次数（指数退避）
+  retry_backoff_seconds: 2    # 首次退避秒数，之后每次翻倍
+
+# deepseek 官方 API（OpenAI 兼容格式；mock 模式可忽略）
+# 注意：会把源码切片与 Prompt 上传到 api.deepseek.com，敏感代码请改用 ollama/mock。
+# 密钥同样只放环境变量（export DEEPSEEK_API_KEY=...），不要写明文或提交仓库。
+deepseek:
+  api_key: ${DEEPSEEK_API_KEY}
+  base_url: https://api.deepseek.com
+  model: deepseek-chat
+  timeout_seconds: 300
+  max_tokens: 4096
+  retry_times: 2              # 429/5xx/超时自动重试次数（指数退避）
+  retry_backoff_seconds: 2    # 首次退避秒数，之后每次翻倍
 
 # ========== 切片配置 ==========
 # 只切后端/服务端代码，跳过前端层（小模型对前端 JS/TS 容易误判）
 slice:
   strategy: lines             # lines | symbols（按函数/类边界，需 LSP 支持）
-  max_lines_per_chunk: 150    # 按 ~13 token/行换算：150 行 ≈ 1950 token，给 prompt 和输出留余量
+  max_lines_per_chunk: 120    # 120 行 ≈ 1560 token；v5f prompt ≈ 1500 token，合计约 3360
   overlap_lines: 20           # 切片间重叠，避免跨边界漏洞被切断（必须小于 max_lines_per_chunk）
-  max_file_kb: 2048           # 单文件大小上限，超过直接跳过（压缩/生成代码只会撑爆上下文）
+  max_file_kb: 2048           # 单文件超过该大小直接跳过
   include_ext:
     - .py
     - .go
     - .java
+    - .kt
+    - .scala
     - .rb
     - .php
+    - .cs
     - .c
     - .cpp
     - .rs
@@ -51,16 +75,16 @@ slice:
 # ========== 运行配置 ==========
 runtime:
   max_workers: 1              # 16GB 内存 + 13B 模型（约 10GB），只能单并发
-  retry_times: 1              # 失败重试次数
-  request_delay_ms: 100       # 每次请求间隔（防止被限流）
-  temperature: 0.1            # 模型温度：代码分析用低值稳定
+  retry_times: 1
+  request_delay_ms: 100
+  temperature: 0.1
   # audit 步骤整体超时（秒）。不填则按 ollama.timeout_seconds × 切片数 + 300 自动推算
   # audit_timeout_seconds: 3600
 
 # ========== 输出配置 ==========
 output:
   dir_pattern: "./experiments/runs/{timestamp}"
-  save_raw: true              # 是否保存模型原始输出
-  export_formats:             # 导出格式（可多选）
+  save_raw: true
+  export_formats:
     - json
     - markdown

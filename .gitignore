@@ -16,6 +16,9 @@ creds.json
 secrets.yaml
 secrets.yml
 
+# 本地配置（可能含明文密钥/个人路径），只提交 config.example.yaml
+config/config.yaml
+
 # ========== Python 运行产物 ==========
 __pycache__/
 *.py[cod]
@@ -50,10 +53,12 @@ temp/
 experiments/runs/
 experiments/**/raw_output.json
 
-# 本地配置、模型与下载的第三方目标
-config/config.yaml
-.ollama_home/
+# ========== Webapp / 本地工具产生的数据 ==========
+.uploaded/
+.screenshots/
 downloads/
+.ollama_home/
+.trae/
 
 # ========== 依赖锁定（可选：如需可注释掉） ==========
 # requirements.lock

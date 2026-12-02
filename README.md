@@ -22,17 +22,27 @@ repo/
 ├── config/
 │   └── config.example.yaml           ← 配置模板（复制为 config.yaml 后填写）
 ├── prompts/
-│   ├── code_audit.md                 ← 代码审计 Prompt（扫一遍标疑点）
-│   ├── code_audit_v5.md              ← 默认审计 Prompt（v3 + 负向 few-shot）
+│   ├── code_audit_v5f.md             ← 默认审计 Prompt（英文，~1560 token，适配 5120 ctx）
+│   ├── code_audit_v5e.md             ← 上一版英文 Prompt（v5 + 负向 few-shot）
+│   ├── code_audit_v5.md              ← 中文 v5（需更大 num_ctx）
 │   ├── code_audit_v6.md              ← 实验版 Prompt（负例抽象化；实测召回退化，未采用）
+│   ├── code_audit.md                 ← 通用代码审计 Prompt（扫一遍标疑点）
 │   ├── vulnerability_conjecture.md   ← 漏洞猜想 Prompt（盯住一块猜怎么打）
 │   └── codeql_rule_gen.md            ← CodeQL 规则生成 Prompt
 ├── scripts/
 │   ├── slice_source.py               ← 源码切片器
-│   ├── run_audit.py                  ← 把切片喂给 AI（支持 Ollama / Claude API）
+│   ├── run_audit.py                  ← 把切片喂给 AI（Ollama / Claude / DeepSeek / mock）
 │   ├── export_findings.py            ← 导出可疑点清单（JSON + Markdown）
 │   ├── benchmark.py                  ← 质量度量基线（Recall / Precision / F1 / 分类别指标）
 │   └── run_all.py                    ← 一键入口：slice → audit → export → benchmark 全链路编排
+├── webapp/                           ← 可视化平台（本地 FastAPI + 原生单页）
+│   ├── app.py                        ← 后端 API
+│   └── static/index.html · app.js    ← 前端
+├── tests/
+│   ├── test_audit_core.py            ← 核心逻辑（缓存、校验、预筛）
+│   ├── test_export_and_benchmark.py  ← 导出与 benchmark
+│   ├── test_slice_and_pipeline.py    ← 切片与全链路 mock
+│   └── test_webapp.py                ← 可视化平台 API 与安全
 └── experiments/
     ├── template.md                   ← 单次实验日志模板
     └── runs/                         ← 每次实验的运行数据（.gitignore 已忽略）
@@ -53,12 +63,12 @@ pip install -r requirements.txt
 ```bash
 winget install Ollama.Ollama.Portable   # Windows；macOS/Linux 见 ollama.com
 ollama serve                            # 启动服务，保持该终端运行
-ollama pull codellama:13b               # 约 7.4GB（Q4_0），推荐
-# 内存/磁盘紧张时可退回 7B：ollama pull codellama:7b   # 约 4GB
+ollama pull qwen2.5-coder:7b            # 默认推荐，约 4.7GB
+# 内存充足、追求更高召回：ollama pull codellama:13b   # 约 7.4GB
 ```
 
 > 纯 CPU 环境：`config.yaml` 里 `runtime.max_workers` 设 `1`、`ollama.timeout_seconds` 设 `1200`。
-> 13B 单切片约 1-5 分钟；内存不足 12GB 时换 7B（如 `codellama:7b`）或更小的 `qwen2.5:3b`，或把 `slice.max_lines_per_chunk` 调小。
+> 13B 单切片约 1-5 分钟；内存不足 12GB 时用默认 7B，或更小的 `qwen2.5:3b`，或把 `slice.max_lines_per_chunk` 调小。
 > `run_audit.py` 启动时会先请求 `/api/tags` 做预检：服务未启动或模型未安装会立即退出并给出修复命令，不会等切片逐个超时。
 
 ### 3. 准备配置
@@ -68,7 +78,18 @@ cp config/config.example.yaml config/config.yaml
 
 # 如果用 Claude API，设置环境变量
 export ANTHROPIC_API_KEY=sk-ant-xxxx
+
+# 如果用 DeepSeek 官方 API，设置环境变量
+export DEEPSEEK_API_KEY=sk-xxxx
 ```
+
+> **数据边界与隐私**
+> - `ollama` / `mock`：全程本地，源码不出机器。
+> - `claude`：会把源码切片和 Prompt 发送到 `https://api.anthropic.com`。涉密或不允许外传的代码请勿使用该模式。
+> - `deepseek`：会把源码切片和 Prompt 发送到 `https://api.deepseek.com`（或配置的 `base_url`），按 token 计费。同样不适合涉密代码。
+> - 密钥只放环境变量（`ANTHROPIC_API_KEY` / `DEEPSEEK_API_KEY`）；`config.yaml` 里写明文 key 会触发警告，且不要把 key 提交到仓库。
+> - `claude` / `deepseek` 对 429、5xx 和连接/超时错误自动指数退避重试（默认 2 次，见各自配置段的 `retry_times` / `retry_backoff_seconds`）；重试用尽仍失败会明确报错，不会静默返回空结果。空响应同样会给出明确错误。
+> - 真实 Provider 冒烟测试默认跳过；需要时设置 `RUN_LIVE_PROVIDER_TESTS=1` 和对应 API Key，运行 `pytest tests/test_live_providers.py -q`（会产生真实 API 调用与费用）。
 
 ### 4. 对一个项目跑一遍
 
@@ -89,6 +110,9 @@ python scripts/run_all.py \
 
 # 无 LLM 依赖的 mock 跑通（秒级，用于验证工作流编排是否正常）
 python scripts/run_all.py --provider mock
+
+# 10 分钟快速验证：真实 Ollama 但只审前 3 个切片（避免等完整扫描）
+python scripts/run_all.py --target ./target_repo --max-slices 3 --skip-benchmark
 
 # 指定输出目录
 python scripts/run_all.py -o experiments/runs/my_experiment/
@@ -111,7 +135,7 @@ python scripts/run_all.py --target ./target_repo -o experiments/runs/<timestamp>
 | `audit_results.jsonl` | AI 审计原始输出 |
 | `findings_summary.json` | 结构化可疑点清单 |
 | `findings_report.md` | 人工可读报告（绝对行号；伪造 snippet 单独隔离，不计入可疑点） |
-| `benchmark_report.txt` | 质量度量（Recall / Precision / F1 / 分类别指标） |
+| `benchmark_report.txt` | 质量度量（Recall / Precision / F1 / 分语言 / 置信区间；分难度与负例仅当真值含对应字段时才有意义） |
 | `run_manifest.json` | 运行元数据（含 Prompt/模型/参数指纹、各步骤退出码与耗时） |
 
 **返回协议**：
@@ -147,10 +171,9 @@ python scripts/export_findings.py \
   --results ./experiments/runs/<timestamp>/audit_results.jsonl \
   --output-dir ./experiments/runs/<timestamp>/
 
-# Step 3.5（可选）：质量度量，输出 Recall / Precision / F1 / 分类别指标
+# Step 3.5（可选）：质量度量（默认 v2 匹配口径）
 python scripts/benchmark.py \
-  --results ./experiments/runs/<timestamp>/audit_results.jsonl \
-  --measure-speed
+  --results ./experiments/runs/<timestamp>/audit_results.jsonl
 
 # 对真实项目使用自己维护的真值集（JSON/YAML）
 python scripts/benchmark.py \
@@ -160,6 +183,71 @@ python scripts/benchmark.py \
 # Step 4: 人工复核 findings_report.md，在实验日志里记录结论
 ```
 
+#### benchmark.py 参数与指标（v2）
+
+**CLI 参数**
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `--results` / `-r` | 必填 | `run_audit.py` 输出的 `audit_results.jsonl` |
+| `--match-policy` | `v2` | 真值匹配口径。`v2`：anchor + category_set + 负例；`v1`：历史基线，仅用于对账 |
+| `--split` | 全部 | 只评测真值 `split` 字段等于该值的样本。内置真值全部为 `dev`，`holdout` 仅对自定义真值有效；无匹配样本时直接报错 |
+| `--json-out` | 关闭 | 将完整指标写入 JSON 文件，供流水线消费 |
+| `--bootstrap` | `0` | 自助重采样次数；`>=200` 时给出 Recall / Precision 的 bootstrap 区间 |
+| `--group-adjacent` | 关闭 | 额外输出相邻真值的组口径召回；严格口径 Recall 仍为主 |
+| `--ground-truth` | 内置真值 | 外部真值 JSON/YAML 路径 |
+| `--truth-only` | 关闭 | 只打印真值清单（仍需传 `-r`） |
+| `--measure-speed` | 关闭 | 额外发一次请求测 TTFT 与 tokens/s |
+| `--host` / `--model` | `http://localhost:11434` / `codellama:13b` | 仅 `--measure-speed` 测速时使用，与流水线默认模型无关 |
+
+**常用组合**
+
+```bash
+# 默认 v2 口径
+py -3.11 scripts/benchmark.py -r experiments/runs/<ts>/audit_results.jsonl
+
+# 与历史基线对账（切换口径会改变基线，务必显式带上）
+py -3.11 scripts/benchmark.py -r experiments/runs/<ts>/audit_results.jsonl --match-policy v1
+
+# 指标落盘 + 置信区间
+py -3.11 scripts/benchmark.py -r experiments/runs/<ts>/audit_results.jsonl \
+  --json-out experiments/runs/<ts>/benchmark_metrics.json --bootstrap 500
+
+# 自定义真值含 holdout 时只评留出集，并查看相邻真值组口径
+py -3.11 scripts/benchmark.py -r experiments/runs/<ts>/audit_results.jsonl \
+  --split holdout --group-adjacent
+
+# 检查真值清单
+py -3.11 scripts/benchmark.py -r experiments/runs/<ts>/audit_results.jsonl --truth-only
+```
+
+**匹配口径差异**
+
+- `v2`（默认）：`anchor` 命中即 TP，行号仅兜底；`category_set` 取交集；同文件同片段的多条标记聚合为一条（类别取并集）；`expected=silent` 只统计误报，不进召回分母。
+- `v1`：类别严格相等 + `LINE_WINDOW=10` + 摘录覆盖真值行，保留历史行为。
+- 报告首行打印 `匹配口径 / 真值版本 / 切分`；`truth_version` 是真值集指纹。跨版本对比必须保证口径与真值版本一致。
+
+**报告字段**
+
+`recall` / `precision` / `f1`、`total_chunks` / `prescreened_chunks` / `model_audited_chunks` / `coverage_rate`、`per_category`、`per_language`、`per_difficulty`、`cross_file`、`negatives`（负例误报）、`shadow_hits`（相邻真值挤占）、`group_recall`（仅 `--group-adjacent`）、`recall_ci` / `precision_ci`（Wilson 95%）、`bootstrap`（可选）、`quarantined_excluded`（snippet 未校验被隔离的标记数）。
+
+**真值文件格式**
+
+数组或 `{"ground_truth": [...]}`。最小字段为 `file` + 正整数 `line` + `category`（可选 `desc`）；v2 可选字段如下：
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `id` | `T001`… | 稳定标识，便于报告对账 |
+| `anchor` | 无 | 规范化片段或正则；命中即 TP，此时 `line` 可省略 |
+| `category_set` | `[category]` | 该位置允许的类别集合，命中任一即可 |
+| `expected` | `vuln` | `silent` 表示安全负例，参与误报统计、不进召回分母 |
+| `difficulty` | `unspecified` | `L1`–`L4` |
+| `cross_file` | `false` | 跨文件漏洞 |
+| `tolerance` | `10` | 行号兜底容差 |
+| `group_id` | 无 | 相邻真值分组，配合 `--group-adjacent` |
+| `lang` | 按后缀推断 | 分语言统计 |
+| `split` | `dev` | 训练 / 留出集划分 |
+
 ### 自动化测试
 
 ```bash
@@ -167,7 +255,9 @@ python scripts/benchmark.py \
 py -3.11 -m pytest tests -q
 ```
 
-真值文件格式（`--ground-truth`）：数组或 `{"ground_truth": [...]}`，每项包含 `file`、正整数 `line`、`category`，可选 `desc`。
+> **CI**：`.github/workflows/test.yml` 在 push / PR 时用 Python 3.11 执行同一套 `pytest tests -q`，只使用 mock provider，不拉 Ollama、不调用真实 API；真实 Provider 冒烟测试仍默认跳过。
+
+> **样本量说明**：下表所有指标均基于 `demo_target` 基准集——7 个文件、45 条真值（35 条漏洞正例 + 10 条 `safe/safe_patterns.py` 的 `expected=silent` 安全负例；`difficulty` 仅粗分 `L1`/`L2`，未覆盖 `L3`/`L4`）。**小样本波动大**，负例只有 10 条，误报率估计同样不稳定；不同运行间 TP 能差 ±2，F1 波动 ±5% 正常。切勿把这些数字理解为"通用评估结果"，它仅用于对比同一模型在同一集合上 Prompt/参数的相对优劣。对真实项目，请以 snippet 可定位、报告可读、人工复核能闭环为验收标准，benchmark 跳过不跑。
 
 ### Prompt 版本对比（同切片 / codellama:7b / benchmark.py LINE_WINDOW=10）
 
@@ -182,7 +272,9 @@ py -3.11 -m pytest tests -q
 
 详见 `SKILL.md`：`.trae/skills/prompt-opt-compare/`。每个版本的完整 artefact 在 `experiments/runs/20261126_121707/` 下（同切片，可直接 benchmark 对比）。
 
-#### 模型对比（同切片 / 同 `code_audit_v5` / demo_target 16 条真值）
+> 注：以下三张表为历史实验数据，当时内置真值为 16 条（4 文件）；当前内置真值为 45 条（7 文件：35 正例 + 10 负例，难度仅 L1–L2），旧数字不可与新结果直接对比。
+
+#### 模型对比（同切片 / 同 `code_audit_v5` / 当时 16 条真值；历史数据）
 
 | 模型 | Recall | Precision | F1 | TP | FP | 解析成功率 | 单切片耗时 |
 |------|--------|-----------|-----|----|----|-----------|-----------|
@@ -191,7 +283,7 @@ py -3.11 -m pytest tests -q
 
 13B 的收益主要在**稳定性**（JSON 不再截断、真实项目上不再整片瞎凑），代价是慢约 4 倍、FP 略多。若追求 demo_target 上的 F1 峰值，7B + v5 仍是当前最优；若跑真实项目、要求输出可用，13B 更稳。
 
-#### 上下文预算修正后的复测（num_ctx 5120 / num_predict 1024 / max_lines 150，demo_target 16 条真值）
+#### 上下文预算修正后的复测（num_ctx 5120 / num_predict 1024 / max_lines 150，当时 16 条真值；历史数据）
 
 证据目录：`experiments/runs/20261126_ab_v5e/`（同一切片文件，四组输出 + benchmark 报告）
 
@@ -205,7 +297,7 @@ py -3.11 -m pytest tests -q
 结论：
 - **7B + v5 仍是默认最优**：上下文不再截断后 TP 8→9、FP 10→9，F1 47.1%→52.9%，纯配置修正带来的收益。
 - **v5e（英文版）两个模型 F1 都更低**，不采纳为默认（详见"已否决的实验"）。
-- 13B 在 demo_target 上反而从 TP8 掉到 TP5：该集合只有 4 切片/16 条真值，13B 单次运行波动大，不宜据此改默认；真实项目仍以"snippet 可定位 + 报告可读"验收。
+- 13B 在 demo_target 上反而从 TP8 掉到 TP5：该集合只有 4 切片/当时 16 条真值，13B 单次运行波动大，不宜据此改默认；真实项目仍以"snippet 可定位 + 报告可读"验收。
 
 
 #### 上下文预算（实测，决定报告质量的上限）
@@ -272,9 +364,10 @@ codeql query compile CustomQuery.ql
 | 源码按行数切片 + 重叠 | ✅ 已实现 | scripts/slice_source.py |
 | Ollama 本地模型调用 | ✅ 已实现 | scripts/run_audit.py |
 | Claude API 远程调用 | ✅ 已实现 | scripts/run_audit.py |
-| 并发审计 + 重试 | ✅ 已实现 | ThreadPoolExecutor；请求失败和 JSON 解析失败都会重试 |
+| DeepSeek 官方 API 远程调用 | ✅ 已实现 | scripts/run_audit.py（OpenAI 兼容 `chat/completions`） |
+| 并发审计 + 重试 | ✅ 已实现 | ThreadPoolExecutor；网络错误/超时/429/5xx 指数退避重试，JSON 解析失败走 repair + salvage，不再重复请求 |
 | 断点续跑 | ✅ 已实现 | 复用已有成功切片，只补失败/新增（`--overwrite` 强制重跑） |
-| 高危调用预筛 | ✅ 已实现 | 切片里没有任何 sink（eval/exec、os.system、pickle、md5、SQL 拼接、open 等）就不送模型，省 token 并消除该切片上的示例幻觉 |
+| 高危调用预筛 | ✅ 已实现 | 切片里没有任何 sink（eval/exec、os.system、pickle、md5、SQL 拼接、open、硬编码密钥等）就不送模型，省 token 并消除该切片上的示例幻觉 |
 | 上下文预算自检 | ✅ 已实现 | 打印实测 prompt token，超预算时告警提示调小切片/调大 num_ctx |
 | 可疑点去重 + 分组 | ✅ 已实现 | scripts/export_findings.py |
 | 导出 Markdown 报告 + 人工复核表 | ✅ 已实现 | findings_report.md |
@@ -298,6 +391,40 @@ codeql query compile CustomQuery.ql
 
 ---
 
+## 可视化平台（webapp/）
+
+`webapp/` 是本地 FastAPI + 原生 HTML/JS 单页，提供：
+- 历史运行列表 + 概览统计卡片（总切片、预筛跳过、原始标记、去重后可疑点、隔离幻觉等）
+- 漏洞筛选表格（类别 / CWE / 文件名 / 置信度 / 复核状态）+ 源码定位（点击漏洞 → 真实源码对应行高亮）
+- 人工复核 6 态（待复核 / 已确认 / 误报 / 需补上下文 / 重复 / 已修复），写入各 run 独立的 `reviews.json`——重新导出报告不会覆盖
+- 页面一键发起新扫描 + 进度条（2 秒轮询），可随时停止
+
+**启动**（只允许本机访问，已内置 TrustedHostMiddleware）：
+```bash
+py -3.11 -m uvicorn app:app --app-dir webapp --host 127.0.0.1 --port 8000
+# 浏览器打开 http://127.0.0.1:8000
+```
+
+**拖拽上传**：新建扫描对话框支持直接把源码文件（.py / .js / .ts / .go / .java / .sql 等）拖到上传区，浏览器沙箱限制不能直接读你电脑上的绝对路径，走后端临时目录存储。单个文件 20MB / 累计 50MB / 单次最多 30 个，扫描完成后自动清理上传目录。
+
+**安全边界**：
+- 强制 `--host 127.0.0.1` 或 `--host localhost`。不要用 `0.0.0.0`，否则 webapp 暴露到所有网卡
+- Host header 不在白名单（127.0.0.1 / localhost / *.localhost / testserver）的请求会被拒绝（400）
+- 源码读取以 run_manifest.json 的 target 为唯一根目录，`resolve → relative_to → is_file` 三重校验，拒绝 `..` 穿越、跨盘、符号链接逃逸
+- 错误信息不回显本地绝对路径片段
+
+**并发与写入约束**（单机工具定位，不做分布式）：
+- 按单进程 / 单 uvicorn worker 使用；`--workers` 大于 1 时进程内锁不再覆盖所有写者，虽然还有文件锁兜底，但不应依赖
+- 同一 run 的 `reviews.json` 写入串行化：进程内 `_review_lock` + 跨进程文件锁（Windows `msvcrt` / POSIX `flock`）
+- 锁文件优先放在 run 目录；目录不可写时降级到系统临时目录下按 run 路径哈希命名的锁文件；两级都失败返回 503
+- 写回采用临时文件 + `fsync` + `os.replace` 原子替换；并发修改通过 `revision` 校验，不匹配返回 409
+
+**发布边界**：`webapp/` 与 `experiments/` 均为本地开发资产。发布 / 开源时需显式排除 `experiments/runs/`、`webapp/`、`.uploaded/`、`.screenshots/`、`downloads/`、`.ollama_home/`、`.trae/`，避免误带本地实验数据、上传缓存或密钥。
+
+**实验产物归档**：`experiments/runs/` 已加入 `.gitignore`，只保留在本地。建议按版本或日期把需要留档的 run 打包到 `experiments/archive/` 后再删除原目录；发布或迁移前先清理 `experiments/runs/`，避免历史 raw 输出（可能含源码片段）和无关大文件被一并带走。
+
+---
+
 ## 避坑指南
 
 - ❌ 不要写"AI 一键挖出漏洞"当 README 标题
@@ -314,8 +441,8 @@ codeql query compile CustomQuery.ql
 | 现象 | 原因 | 脚本里的处理 |
 |------|------|-------------|
 | 500 `token repeat limit reached` | 开启 `format: json` 后小模型陷入重复 token | `OllamaProvider.chat()` 捕获异常后自动降级为普通模式重试 |
-| 500 `Internal Server Error` | `prompt tokens + num_predict` 超过模型 `n_ctx`(4096) | `num_predict` 固定 1536，给上下文留余量 |
-| 500 `failed to allocate buffer for kv cache` | `num_ctx` 调大后 KV cache 超出可用内存（16GB 机器 8192 需额外 ~3.9GB） | 保持 `num_ctx: 4096`；内存充足再调大 |
+| 500 `Internal Server Error` | `prompt tokens + num_predict` 超过模型 `n_ctx` | `num_predict` 默认 1024（config），给上下文留余量 |
+| 500 `failed to allocate buffer for kv cache` | `num_ctx` 调大后 KV cache 超出可用内存（16GB 机器 8192 需额外 ~3.9GB） | 默认 `num_ctx: 5120`（13B 在 16GB 机器上的实测上限）；内存充足再调大 |
 | 模型丢规则、类别乱归类（无报错） | prompt + 源码 token 超过 `num_ctx - num_predict`，超出部分被静默截断 | `run_audit.py` 收尾打印实测 prompt token 和预算，超预算时 `[WARN]`；调小 `slice.max_lines_per_chunk` 或加大 `num_ctx` |
 | JSON 解析失败（裸换行 / 裸引号） | 小模型把源码原样贴进 `snippet` 字段 | `extract_json()` 用 `strict=False` + `_repair_json()` 修复；全失败时 `_salvage_findings()` 正则抢救 |
 | CWE 编号乱填（CWE-000 / CWE-250） | 模型领域知识不足 | **这正是必须人工复核的原因**，不要直接采信 AI 给的 CWE |
@@ -336,10 +463,16 @@ codeql query compile CustomQuery.ql
 
 ## 真实项目（无真值）跑法
 
-`benchmark.py` 的真值只覆盖 `demo_target`，对真实项目请加 `--skip-benchmark`：
+`benchmark.py` 的真值只覆盖 `demo_target`。`run_all.py` 在 target 不是内置 `demo_target` 时会自动跳过 benchmark（manifest 里标记 `skipped` 并给出说明），避免用 demo 真值给真实项目打出无意义指标：
 
 ```bash
-python scripts/run_all.py --target ./downloads/hackable-master --skip-benchmark
+python scripts/run_all.py --target ./downloads/hackable-master
+```
+
+若你为真实项目维护了自己的真值集，可显式传入：
+
+```bash
+python scripts/run_all.py --target ./downloads/hackable-master --ground-truth ./my_ground_truth.yaml
 ```
 
 此时验收标准不是 Recall/Precision，而是：全链路 `status=ok`、`findings_report.md` 里每条可疑点都能人工定位到源码行号。
@@ -348,4 +481,4 @@ python scripts/run_all.py --target ./downloads/hackable-master --skip-benchmark
 
 ## License
 
-MIT —— 仅供研究使用。不得用于未经授权的渗透测试。
+MIT —— 见仓库根目录 `LICENSE`。仅供研究使用。不得用于未经授权的渗透测试。

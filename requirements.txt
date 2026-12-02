@@ -1,15 +1,20 @@
 # ========== 用户点名（硬性依赖白名单） ==========
-requests>=2.31.0           # Ollama HTTP API / Claude API 调用
-pyyaml>=6.0                # config/*.yaml 解析
-python-dotenv>=1.0.0       # .env 环境变量加载
+requests==2.34.2            # Ollama HTTP API / Claude API 调用
+PyYAML==6.0.3               # config/*.yaml 解析
+python-dotenv==1.2.4        # .env 环境变量加载
 
 # ========== 脚本实际 import（扫描对齐） ==========
-tqdm>=4.66.0               # 切片/扫描进度条
-click>=8.1.7               # CLI 入口（替代 argparse，更友好）
+tqdm==4.70.1                # 切片/扫描进度条
+click==8.4.2                 # CLI 入口
+
+# ========== 可视化平台（webapp/） ==========
+fastapi==0.162.0
+uvicorn==0.54.0
 
 # ========== 可选（仅使用 Ollama 本地模型时） ==========
 # ollama>=0.1.0             # Ollama Python 官方客户端（如需替代 requests）
 
 # ========== 开发/测试（可选） ==========
-pytest>=7.4.0
-ruff>=0.1.0
+pytest==9.2.0
+httpx==0.28.1               # 集成测试里 mock 后端用 FastAPI TestClient 需要
+# lint 不在默认依赖内；如需 ruff，请自行安装并固定版本，不纳入 CI

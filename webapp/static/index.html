@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI 源码审计平台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1>AI 源码审计平台</h1>
+        <span class="brand-sub">AI 协查 · 人工复核</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="active-scan" class="active-scan hidden" role="status"></span>
+      <button id="btn-sidebar" class="icon-btn" type="button"
+              aria-label="收起/展开历史扫描" aria-expanded="true" title="收起/展开历史扫描">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6h18M3 12h18M3 18h18"/>
+        </svg>
+      </button>
+      <button id="btn-theme" class="icon-btn" type="button"
+              aria-label="切换明暗主题" aria-pressed="false" title="切换明暗主题">
+        <svg id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+        </svg>
+        <svg id="icon-moon" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+        </svg>
+      </button>
+      <button id="btn-new-scan" class="btn primary" type="button">新建扫描</button>
+    </div>
+  </header>
+
+  <div id="job-panel" class="job-panel hidden" aria-live="polite">
+    <div class="job-main">
+      <div class="job-line">
+        <span id="job-title" class="job-title"></span>
+        <span id="job-stage" class="stage-pill"></span>
+        <span id="job-progress-text" class="job-progress-text"></span>
+      </div>
+      <div id="job-progress" class="progress" role="progressbar"
+           aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="job-progress-bar" class="progress-bar"></div>
+      </div>
+      <div id="job-stages" class="job-stages" aria-hidden="true">
+        <span data-stage="slice">切片</span>
+        <span data-stage="audit">AI 审计</span>
+        <span data-stage="export">导出</span>
+      </div>
+    </div>
+    <button id="btn-stop-scan" class="btn danger" type="button">停止扫描</button>
+  </div>
+
+  <main class="layout">
+    <aside class="sidebar" aria-label="历史扫描">
+      <div class="sidebar-head">
+        <span class="sidebar-title">历史扫描</span>
+        <span id="run-count" class="count"></span>
+      </div>
+      <div id="run-list" class="run-list"></div>
+    </aside>
+
+    <section class="content" id="content">
+      <div id="empty-state" class="empty-state">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <path d="M14 2v6h6M9 13h6M9 17h4"/>
+          </svg>
+        </div>
+        <h2>选择一次扫描开始复核</h2>
+        <p>AI 只做初筛并标记待核验可疑点，漏洞真伪与最终结论由人工复核决定。</p>
+        <button id="btn-empty-scan" class="btn primary" type="button">发起新扫描</button>
+      </div>
+
+      <div id="run-view" class="hidden">
+        <div class="run-header">
+          <div class="run-header-main">
+            <div class="run-title-row">
+              <h2 id="run-name"></h2>
+              <span id="run-status" class="state-pill"></span>
+            </div>
+            <div id="run-meta" class="run-meta"></div>
+            <div id="run-chips" class="chips"></div>
+          </div>
+          <div class="run-actions">
+            <button id="btn-export-report" class="btn" type="button">导出 Markdown 报告</button>
+            <div class="export-hint">导出全量结果，不受当前筛选影响</div>
+          </div>
+        </div>
+
+        <section class="panel" aria-labelledby="stats-title">
+          <div class="panel-head">
+            <h3 id="stats-title">运行摘要与统计</h3>
+            <span class="panel-sub">AI 输出仅为待核验可疑点</span>
+          </div>
+          <div id="stats-grid" class="stats-grid" aria-busy="true"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="bench-title">
+          <div class="panel-head">
+            <h3 id="bench-title">Benchmark 指标</h3>
+            <span class="panel-sub">内置真值 · 样本偏小</span>
+          </div>
+          <div id="benchmark-body"></div>
+        </section>
+
+        <nav class="tabs" role="tablist" aria-label="运行视图">
+          <button class="tab active" role="tab" id="tabbtn-findings" aria-controls="tab-findings"
+                  aria-selected="true" data-tab="findings">待核验清单</button>
+          <button class="tab" role="tab" id="tabbtn-coverage" aria-controls="tab-coverage"
+                  aria-selected="false" data-tab="coverage">覆盖与跳过</button>
+          <button class="tab" role="tab" id="tabbtn-quarantine" aria-controls="tab-quarantine"
+                  aria-selected="false" data-tab="quarantine">已隔离</button>
+          <button class="tab" role="tab" id="tabbtn-stats" aria-controls="tab-stats"
+                  aria-selected="false" data-tab="stats">复核统计</button>
+          <button class="tab" role="tab" id="tabbtn-report" aria-controls="tab-report"
+                  aria-selected="false" data-tab="report">原始报告</button>
+        </nav>
+
+        <div id="tab-findings" class="tab-pane" role="tabpanel" aria-labelledby="tabbtn-findings">
+          <div class="filters" role="search" aria-label="可疑点筛选">
+            <select id="f-group" aria-label="范围">
+              <option value="unique">待核验可疑点</option>
+              <option value="quarantine">已隔离（未定位/照抄示例）</option>
+              <option value="all">全部（含已隔离）</option>
+            </select>
+            <select id="f-risk" aria-label="风险">
+              <option value="">全部风险</option>
+              <option value="高">高风险（潜在影响）</option>
+              <option value="中">中风险（潜在影响）</option>
+              <option value="低">低风险（潜在影响）</option>
+              <option value="未知">未知</option>
+            </select>
+            <select id="f-category" aria-label="类别"><option value="">全部类别</option></select>
+            <select id="f-confidence" aria-label="置信度">
+              <option value="">全部置信度</option>
+              <option value="high">high</option>
+              <option value="medium">medium</option>
+              <option value="low">low</option>
+            </select>
+            <select id="f-verdict" aria-label="复核状态">
+              <option value="">全部复核状态</option>
+              <option value="unreviewed">待复核</option>
+              <option value="confirmed">已确认</option>
+              <option value="false_positive">误报</option>
+              <option value="need_context">需补上下文</option>
+              <option value="duplicate">重复</option>
+              <option value="fixed">已修复</option>
+            </select>
+            <select id="f-sort" aria-label="排序">
+              <option value="priority">按审查优先级</option>
+              <option value="risk">按风险</option>
+              <option value="file">按文件</option>
+              <option value="status">按复核状态</option>
+            </select>
+            <input id="f-file" placeholder="文件名包含…" aria-label="文件名筛选">
+            <input id="f-cwe" placeholder="CWE（如 CWE-78）" aria-label="CWE 筛选">
+            <input id="f-q" placeholder="关键词：类别 / 理由 / ID" aria-label="关键词筛选">
+            <button id="btn-clear-filter" class="btn ghost" type="button">清除筛选</button>
+          </div>
+          <div class="findings-toolbar">
+            <span id="findings-count" aria-live="polite"></span>
+            <span id="findings-hint" class="muted">点击行查看证据链；Enter 打开</span>
+          </div>
+          <div class="findings-layout">
+            <div class="table-wrap">
+              <table class="findings-table">
+                <thead>
+                  <tr>
+                    <th scope="col">优先级</th>
+                    <th scope="col">风险 / 置信度</th>
+                    <th scope="col">类别</th>
+                    <th scope="col">文件 : 行号</th>
+                    <th scope="col">CWE</th>
+                    <th scope="col">校验结果</th>
+                    <th scope="col">复核状态</th>
+                    <th scope="col">Provider</th>
+                  </tr>
+                </thead>
+                <tbody id="findings-body"></tbody>
+              </table>
+              <div id="findings-empty" class="table-empty hidden"></div>
+            </div>
+            <aside id="finding-detail" class="finding-detail empty"
+                   aria-label="可疑点详情与证据链" aria-live="polite"></aside>
+          </div>
+        </div>
+
+        <div id="tab-coverage" class="tab-pane hidden" role="tabpanel" aria-labelledby="tabbtn-coverage">
+          <div class="notice info">
+            以下切片未被模型审计，属于本次覆盖盲区；不能据此判断该范围安全。
+          </div>
+          <div id="coverage-summary"></div>
+          <h3 class="section-title">预筛跳过的切片（未送模型）</h3>
+          <div id="skipped-table"></div>
+          <h3 class="section-title">解析失败的切片</h3>
+          <div id="failed-table"></div>
+        </div>
+
+        <div id="tab-quarantine" class="tab-pane hidden" role="tabpanel" aria-labelledby="tabbtn-quarantine">
+          <div class="notice warn">
+            以下内容不是可疑点：snippet 未在源码中定位或照抄 Prompt 示例，不得计入审计结论。
+          </div>
+          <div id="quarantine-summary" class="findings-toolbar"></div>
+          <div id="quarantine-table"></div>
+        </div>
+
+        <div id="tab-stats" class="tab-pane hidden" role="tabpanel" aria-labelledby="tabbtn-stats">
+          <div id="review-stats" class="review-stats"></div>
+        </div>
+
+        <div id="tab-report" class="tab-pane hidden" role="tabpanel" aria-labelledby="tabbtn-report">
+          <pre id="report-md" class="report-md"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="scan-dialog" aria-labelledby="scan-dialog-title">
+    <h3 id="scan-dialog-title">新建扫描</h3>
+    <form id="scan-form">
+      <div id="drop-zone" class="drop-zone">
+        <div class="dz-inner">
+          <div class="dz-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4M7 9l5-5 5 5"/>
+              <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>
+            </svg>
+          </div>
+          <div class="dz-main">拖拽源码文件到这里，或 <span class="dz-link" id="dz-browse">点击选择文件</span></div>
+          <div class="dz-sub">支持 .py / .js / .ts / .go / .java / .sql 等源码（最多 30 个，累计 50MB）</div>
+        </div>
+        <input type="file" id="dz-file-input" multiple hidden>
+      </div>
+      <div id="drop-status" class="drop-status hidden"></div>
+
+      <label>目标源码目录
+        <input id="scan-target" required placeholder="本地源码目录（上传文件后自动填入）">
+      </label>
+      <label>Prompt
+        <select id="scan-prompt"></select>
+      </label>
+      <label>Provider
+        <select id="scan-provider"></select>
+      </label>
+      <div id="provider-note" class="provider-note"></div>
+      <label class="checkbox">
+        <input type="checkbox" id="scan-skip-benchmark" checked> 跳过 benchmark（推荐）
+      </label>
+      <p class="hint">mock 为秒级演示，仅验证流程；ollama 在本机 CPU 上每个切片约需 2–4 分钟。上传文件存入临时目录，扫描完成后自动清理。</p>
+      <div class="dialog-actions">
+        <button type="button" id="btn-cancel-scan" class="btn ghost">取消</button>
+        <button type="submit" class="btn primary" id="btn-start-scan">开始扫描</button>
+      </div>
+    </form>
+  </dialog>
+
+  <input type="hidden" id="scan-upload-id">
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

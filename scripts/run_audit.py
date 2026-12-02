@@ -1,9 +1,13 @@
 """
 run_audit.py —— 把切片喂给 AI 模型，输出审计结果
 
-支持两种 provider：
+支持四种 provider：
 - ollama：本地模型，通过 HTTP API（默认 http://localhost:11434）
 - claude：Anthropic Claude API，通过官方 messages endpoint
+- deepseek：DeepSeek 官方 API（OpenAI 兼容 chat/completions）
+- mock：本地启发式规则，仅用于演示与集成测试
+
+注意：claude / deepseek 会把源码切片发送到对应云端，敏感代码请用 ollama / mock。
 
 输入：JSONL（slice_source.py 的输出）
 输出：JSONL（每行一个审计结果）
@@ -195,12 +199,54 @@ class OllamaProvider(BaseProvider):
         return self._post(system_prompt, user_message, json_mode=False)
 
 
+# 值得自动重试的 HTTP 状态：限流、服务端抖动、网关错误
+_RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+
+
+def _request_with_retry(method: str, url: str, *, timeout: int,
+                        retry_times: int = 2, backoff_seconds: float = 2.0,
+                        **kwargs) -> requests.Response:
+    """发送 HTTP 请求；对 429/5xx 和连接/超时错误做指数退避重试。
+
+    重试次数用尽后仍失败时抛出最后一次的异常，由上层决定是否继续重试。
+    """
+    send = requests.post if method.upper() == "POST" else requests.get
+    retry_times = max(0, int(retry_times or 0))
+    backoff = max(0.0, float(backoff_seconds or 0))
+    last_exc: Exception | None = None
+    for attempt in range(retry_times + 1):
+        try:
+            resp = send(url, timeout=timeout, **kwargs)
+            if resp.status_code in _RETRYABLE_STATUS and attempt < retry_times:
+                last_exc = requests.HTTPError(
+                    f"HTTP {resp.status_code}", response=resp)
+                time.sleep(backoff * (2 ** attempt))
+                continue
+            resp.raise_for_status()
+            return resp
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt >= retry_times:
+                raise
+            time.sleep(backoff * (2 ** attempt))
+    raise last_exc  # pragma: no cover - 循环内必然 return 或 raise
+
+
+def _empty_response_error(provider: str, model: str) -> RuntimeError:
+    return RuntimeError(
+        f"{provider} 返回空响应（model={model}）：可能是内容被安全过滤、"
+        f"输出被截断或网关异常，请检查该切片后重试"
+    )
+
+
 class ClaudeProvider(BaseProvider):
-    def __init__(self, api_key: str, model: str, timeout: int, max_tokens: int = 4096):
+    def __init__(self, api_key: str, model: str, timeout: int, max_tokens: int = 4096,
+                 retry_times: int = 2, retry_backoff_seconds: float = 2.0):
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
         self.max_tokens = max_tokens
+        self.retry_times = retry_times
+        self.retry_backoff_seconds = retry_backoff_seconds
 
     def chat(self, system_prompt: str, user_message: str, source_chunk: str | None = None) -> str:
         url = "https://api.anthropic.com/v1/messages"
@@ -215,13 +261,86 @@ class ClaudeProvider(BaseProvider):
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_message}],
         }
-        resp = requests.post(url, headers=headers, json=payload, timeout=self.timeout)
-        resp.raise_for_status()
+        resp = _request_with_retry(
+            "POST", url, timeout=self.timeout,
+            retry_times=self.retry_times,
+            backoff_seconds=self.retry_backoff_seconds,
+            headers=headers, json=payload,
+        )
         data = resp.json()
         # Claude 可能返回多块 content，合并 text
-        return "".join(
+        content = "".join(
             block.get("text", "") for block in data.get("content", []) if block.get("type") == "text"
         )
+        if not content.strip():
+            raise _empty_response_error("Claude", self.model)
+        return content
+
+
+class DeepSeekProvider(BaseProvider):
+    """DeepSeek 官方 API（OpenAI 兼容 chat/completions）。
+
+    注意：源码切片与 Prompt 会发送到 api.deepseek.com（或配置的 base_url），
+    敏感代码请改用 ollama / mock 本地模式。
+    """
+
+    def __init__(self, api_key: str, model: str, timeout: int,
+                 base_url: str = "https://api.deepseek.com",
+                 max_tokens: int = 4096, temperature: float = 0.1,
+                 retry_times: int = 2, retry_backoff_seconds: float = 2.0):
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+        self.base_url = base_url.rstrip("/")
+        self.max_tokens = max_tokens
+        self.temperature = temperature
+        self.retry_times = retry_times
+        self.retry_backoff_seconds = retry_backoff_seconds
+
+    def _post(self, system_prompt: str, user_message: str, json_mode: bool) -> str:
+        url = f"{self.base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_message},
+            ],
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+            "stream": False,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        resp = _request_with_retry(
+            "POST", url, timeout=self.timeout,
+            retry_times=self.retry_times,
+            backoff_seconds=self.retry_backoff_seconds,
+            headers=headers, json=payload,
+        )
+        data = resp.json()
+        choices = data.get("choices") or [{}]
+        return choices[0].get("message", {}).get("content", "")
+
+    def chat(self, system_prompt: str, user_message: str, source_chunk: str | None = None) -> str:
+        try:
+            content = self._post(system_prompt, user_message, json_mode=True)
+        except requests.HTTPError as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            # 只有明确不支持 response_format 的错误才降级；429/5xx/超时照常抛给上层重试
+            if status not in (400, 404, 422):
+                raise
+            content = ""
+        if content.strip():
+            return content
+        # JSON 模式空返回或参数不被支持时，降级为普通模式再试一次
+        content = self._post(system_prompt, user_message, json_mode=False)
+        if not content.strip():
+            raise _empty_response_error("DeepSeek", self.model)
+        return content
 
 
 class MockProvider(BaseProvider):
@@ -319,6 +438,24 @@ def _repair_json(s: str) -> str:
     return "".join(out)
 
 
+def _json_unescape(s: str) -> str:
+    """还原 JSON 字符串里的转义序列（\\n、\\t、\\" 等）。
+
+    salvage 路径用正则直接截取引号之间的原文，不会解码转义；
+    若不还原，模型写的 "a;\\nreturn b;" 会带着字面反斜杠+n 去和源码比对，
+    必然 not_found 而被隔离——这是一次纯工程侧误杀，不是模型幻觉。
+    """
+    if not s or "\\" not in s:
+        return s
+    try:
+        return json.loads('"' + s + '"')
+    except (json.JSONDecodeError, ValueError):
+        pass
+    # 兜底：手工替换常见转义
+    return (s.replace("\\n", "\n").replace("\\r", "\r")
+             .replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\"))
+
+
 def _salvage_findings(raw: str) -> list[dict]:
     """从被截断/乱码的模型输出里硬抢救 findings 数组。
 
@@ -329,6 +466,9 @@ def _salvage_findings(raw: str) -> list[dict]:
     设计思路：7B 模型的问题集中在 JSON 的**尾部**（输出到一半 token 用完了）
     或**字符串内部转义**（源码里的 %s、{} 等符号干扰了模型的转义输出）。
     但模型通常能正确生成前几个 finding 的 category / snippet / reason 等字段。
+
+    不设固定条数上限：扫描范围已由 scan_text 的 10000 字符硬限制，
+    再按条数截断会静默丢失后面的 finding（真实回归：9 条被截成 5 条）。
     """
     findings: list[dict] = []
 
@@ -363,12 +503,12 @@ def _salvage_findings(raw: str) -> list[dict]:
         # snippet：找 "snippet" 字段，值可能被截断也没关系
         sm = re.search(r'"snippet"\s*:\s*"((?:[^"\\]|\\.)*)"', window, re.DOTALL)
         if sm:
-            snippet = sm.group(1).strip()[:500]
+            snippet = _json_unescape(sm.group(1)).strip()[:500]
 
         # reason
         rm = re.search(r'"reason"\s*:\s*"((?:[^"\\]|\\.)*)"', window, re.DOTALL)
         if rm:
-            reason = rm.group(1).strip()
+            reason = _json_unescape(rm.group(1)).strip()
 
         # line_hint（整数）
         lm = re.search(r'"line_hint"\s*:\s*(\d+)', window)
@@ -392,9 +532,6 @@ def _salvage_findings(raw: str) -> list[dict]:
             "confidence": confidence,
             "_salvaged": True,  # 标记这条是降级抢救出来的
         })
-
-        if len(findings) >= 5:  # 上限，避免无限提取
-            break
 
     return findings
 
@@ -488,6 +625,13 @@ def provider_cache_identity(provider: BaseProvider) -> dict:
             "model": provider.model,
             "max_tokens": provider.max_tokens,
         }
+    if isinstance(provider, DeepSeekProvider):
+        return {
+            "provider": "deepseek",
+            "model": provider.model,
+            "max_tokens": provider.max_tokens,
+            "temperature": provider.temperature,
+        }
     # Mock 规则变化也会改变输出，不能因为它不是真模型就绕过指纹
     return {
         "provider": "mock",
@@ -545,29 +689,162 @@ def _load_done(output: Path, valid_keys: set[str]) -> dict[str, dict]:
 
 
 # ---------- snippet 源码校验 ----------
+# 字符串字面量（含转义）——归一化时必须原样保留，否则 "grep " 会被吃成 "grep"
+_STR_LITERAL = re.compile(r'("(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\')')
+# 运算符/标点：其两侧的空白在比对时忽略（模型经常写成 "grep " + x，源码是 "grep "+x）
+_TIGHT_PUNCT = r"([+\-*/%=<>!&|,;()\[\]{}])"
+
+
 def normalize_code(text: str) -> str:
-    """只折叠空白，不做模糊匹配：避免把模型编造的相似代码误判为真实摘录。"""
-    return re.sub(r"\s+", " ", text or "").strip()
+    """折叠空白，并忽略字符串字面量之外运算符两侧的空白。
+
+    不做词级模糊匹配：只消除纯排版差异（多余空格、换行、换行缩进、
+    以及 `a + b` 与 `a+b` 这种写法差异），不改变任何标识符或字面量内容。
+    因此模型编造的相似代码仍然校验不通过。
+    """
+    text = text or ""
+    if not text:
+        return ""
+    parts = _STR_LITERAL.split(text)
+    out: list[str] = []
+    for i, part in enumerate(parts):
+        if i % 2 == 1:  # 引号内的字面量：原样保留
+            out.append(part)
+            continue
+        p = re.sub(r"\s+", " ", part)
+        p = re.sub(r"\s*" + _TIGHT_PUNCT + r"\s*", r"\1", p)
+        out.append(p)
+    return "".join(out).strip()
 
 
 # 预筛：切片里连一个高危 sink 都没有时，模型只会照着 Prompt 示例编造可疑点，
-# 直接跳过可同时省下大量 token 和幻觉。词表刻意覆盖全部 category 的典型调用，
-# 宁可多放行（漏筛）也不要误杀真实漏洞。
-SECURITY_SINK_PATTERN = re.compile(
+# 直接跳过可同时省下大量 token 和幻觉。
+# 规则来源：prompts/prescreen_rules.yaml（分强/弱/上下文依赖三档）。
+#   strong_sinks    调用本身就是漏洞
+#   weak_sinks      高危调用但有少量安全用法
+#   context_sinks   需 LLM 判断参数来源
+# 设计原则：宁可多放行（漏筛）也不要误杀真实漏洞。
+# fallback：YAML 加载失败时用下方的 _LEGACY_FALLBACK_PATTERN 兜底。
+
+_LEGACY_FALLBACK_PATTERN = re.compile(
     r"\b(?:eval|exec)\s*\(|os\.system|subprocess\.(?:call|popen|run|check_output)|"
     r"\b(?:pickle|marshal)\.loads?\s*\(|yaml\.load\s*\(|"
     r"hashlib\.(?:md5|sha1|md4)\s*\(|http://|"
     r"requests\.(?:get|post|put|delete)|urlopen\s*\(|"
     r"\.execute\s*\(|executemany\s*\(|"
-    r"select\s+.+?\s+from|insert\s+into|update\s+\w+\s+set|delete\s+from|"
+    # 注意：不再包含纯 SQL 关键字（select / insert into / update / delete from）
+    #  — 这些太泛，在注释/ORM/模板里大量误放行，浪费 token
+    #  — SQL 安全调用已在 YAML 三档规则里精确覆盖：
+    #      weak_sinks: W05 Go db.Query/Exec、W06 Java JDBC .executeQuery、W08 Python .execute(
     r"open\s*\(|<script|innerHTML|while\s+True\b",
     re.IGNORECASE | re.DOTALL,
 )
 
 
+def _compile_rule_pattern(rules: list[dict]) -> re.Pattern | None:
+    """把 YAML 里的 pattern 列表合并成单个正则。
+
+    关键：每条 pattern 单独用非捕获组包起来，避免括号不匹配导致的 OR 优先级错误。
+    YAML 里的 pattern 可能自带 `(?:...)` 外层括号，也可能裸写，统一处理。
+    """
+    if not rules:
+        return None
+    alternates = []
+    for r in rules:
+        pat = r.get("pattern", "").strip()
+        if not pat:
+            continue
+        # 统一包成非捕获组，不管原来有没有外层括号
+        alternates.append(f"(?:{pat})")
+    if not alternates:
+        return None
+    return re.compile("|".join(alternates), re.IGNORECASE | re.DOTALL)
+
+
+def _load_prescreen_rules(yaml_path: Path | None = None) -> dict:
+    """从 prescreen_rules.yaml 加载三档正则 + 白名单。
+
+    返回 dict：
+      strong:    re.Pattern | None
+      weak:      re.Pattern | None
+      context:   re.Pattern | None
+      whitelist: list[re.Pattern]
+      rules_file: Path | None（加载的文件路径）
+    YAML 缺失或加载失败时，strong+weak+context 全部用 _LEGACY_FALLBACK_PATTERN 兜底，
+    whitelist 为空（意味着 legacy 模式下不会有白名单日志）。
+    """
+    if yaml_path and yaml_path.exists():
+        try:
+            import yaml as _yaml
+            with open(yaml_path, encoding="utf-8") as f:
+                data = _yaml.safe_load(f) or {}
+            return {
+                "strong": _compile_rule_pattern(data.get("strong_sinks", [])),
+                "weak": _compile_rule_pattern(data.get("weak_sinks", [])),
+                "context": _compile_rule_pattern(data.get("context_sinks", [])),
+                "whitelist": [
+                    re.compile(r["pattern"], re.IGNORECASE | re.DOTALL)
+                    for r in data.get("whitelist_sinks", [])
+                    if "pattern" in r
+                ],
+                "rules_file": yaml_path,
+            }
+        except Exception as exc:
+            click.echo(f"[WARN] prescreen_rules.yaml 加载失败（{exc}），使用 legacy fallback", err=True)
+
+    return {
+        "strong": _LEGACY_FALLBACK_PATTERN,
+        "weak": None,
+        "context": None,
+        "whitelist": [],
+        "rules_file": None,
+    }
+
+
+# 模块级全局：首次 import 时尝试从 prompts/prescreen_rules.yaml 加载，
+# CLI 层可以显式指定 --prescreen-rules 覆盖。
+_RULES_YAML_DEFAULT = PROMPTS_DIR / "prescreen_rules.yaml"
+_PSC_RULES = _load_prescreen_rules(_RULES_YAML_DEFAULT)
+
+
+def _reload_rules(yaml_path: Path | None) -> None:
+    """外部（CLI / config）显式指定 YAML 路径时，重载全局规则。"""
+    global _PSC_RULES
+    _PSC_RULES = _load_prescreen_rules(yaml_path)
+
+
 def has_security_sink(source: str) -> bool:
-    """切片是否包含值得送模型审计的高危调用；不含则预筛跳过。"""
-    return bool(SECURITY_SINK_PATTERN.search(source or ""))
+    """切片是否包含值得送模型审计的高危调用；不含则预筛跳过。
+
+    三档正则任一命中 → True；全部不命中 → False。
+    白名单命中不改变放行决策（只在 debug 模式下记一条日志）。
+    """
+    if not source:
+        return False
+
+    strong = _PSC_RULES["strong"]
+    weak = _PSC_RULES["weak"]
+    context = _PSC_RULES["context"]
+
+    if strong and strong.search(source):
+        return True
+    if weak and weak.search(source):
+        return True
+    if context and context.search(source):
+        return True
+    # legacy fallback：三档全 None 时只看 legacy
+    if strong is _LEGACY_FALLBACK_PATTERN:
+        return bool(_LEGACY_FALLBACK_PATTERN.search(source))
+    return False
+
+
+def _check_whitelist(source: str) -> list[str]:
+    """返回命中的白名单规则 id 列表（调试用）。"""
+    hits = []
+    for wl in _PSC_RULES["whitelist"]:
+        if wl.search(source):
+            hits.append(wl.pattern[:40])
+    return hits
 
 
 def verify_snippet(snippet: str, source: str) -> str:
@@ -646,8 +923,12 @@ def annotate_snippet_verification(parsed: dict, source: str,
 
         category = str(finding.get("category") or "").strip()
         cwe = str(finding.get("cwe") or "").strip().upper()
-        if category in CWE_BY_CATEGORY and cwe in _INVALID_CWE:
-            finding["cwe"] = CWE_BY_CATEGORY[category]
+        if category in CWE_BY_CATEGORY:
+            correct = CWE_BY_CATEGORY[category]
+            if cwe != correct:  # 模型碰巧填对就不重复覆盖
+                finding["cwe"] = correct
+                # 留痕：否则无法区分「模型填对了」和「被兜底纠正了」
+                finding["_cwe_overridden"] = cwe or "(empty)"
     return stats
 
 
@@ -673,7 +954,11 @@ def process_one_chunk(
     user_message = user_message.replace("{{lang}}", chunk.get("lang", "unknown"))
     user_message = user_message.replace("{{source_chunk}}", chunk["source_chunk"])
 
-    # 重试：请求异常和 JSON 解析失败都重试（7B 偶发把 JSON 截断，重跑一次常能拿到完整结构）
+    # 重试策略：区分可恢复错误 vs 模型能力边界
+    # - 网络/超时/429：值得重试（Ollama 本地偶发丢连接、并发限流）
+    # - JSON 解析失败：extract_json 已做 repair + salvage，再重试也没意义，直接失败返回
+    # - 空响应：偶尔是模型没输出，重试一次就够
+    import requests as _requests
     last_err = None
     last_raw: str | None = None
     for attempt in range(retry_times + 1):
@@ -687,7 +972,9 @@ def process_one_chunk(
             last_raw = raw
             parsed, was_salvaged = extract_json(raw)
             if parsed is None:
-                raise ValueError("JSON 解析失败")
+                # extract_json 内部已经尝试 _repair_json + _salvage_findings，
+                # 走到这里说明模型真输出了乱码，重试同一个 prompt 大概率继续乱码
+                raise ValueError("JSON 解析失败（模型输出非结构化）")
             # LLM 偶发抖动：过滤 findings / conjectures 数组里混入的非 dict 元素
             if isinstance(parsed, dict):
                 for arr_key in ("findings", "conjectures"):
@@ -718,6 +1005,18 @@ def process_one_chunk(
             if was_salvaged:
                 result["salvaged"] = True
             return result
+        except _requests.exceptions.RequestException:
+            # Ollama 断连 / 超时 / 429 → 指数退避重试
+            last_err = "网络/服务异常"
+            if attempt < retry_times:
+                time.sleep(min(30, 1.5 * (2 ** attempt)))
+        except ValueError as e:
+            last_err = str(e)
+            if "JSON 解析失败" in str(e):
+                # 模型输出乱码再重试没意义，直接跳到最后返回失败
+                break
+            if attempt < retry_times:
+                time.sleep(1.5 * (attempt + 1))
         except Exception as e:
             last_err = str(e)
             if attempt < retry_times:
@@ -746,17 +1045,30 @@ def process_one_chunk(
               help="切片 JSONL（slice_source.py 的输出）")
 @click.option("--config", "-c", default=None, type=click.Path(exists=True, dir_okay=False),
               help="YAML 配置文件")
-@click.option("--provider", type=click.Choice(["ollama", "claude", "mock"]), default=None,
+@click.option("--provider", type=click.Choice(["ollama", "claude", "deepseek", "mock"]), default=None,
               help="覆盖配置里的 provider（mock=本地启发式，无 LLM 后端）")
-@click.option("--prompt", default="code_audit_v5", show_default=True,
-              help="使用哪个提示词模板（prompts/ 下的文件名，不带 .md）")
+@click.option("--prompt", default="code_audit_v5f", show_default=True,
+              help="使用哪个提示词模板（prompts/ 下的文件名，不带 .md）。v5f 是英文压缩版，强化 weak_transport，约 1560 token，能完整塞进 5120 num_ctx")
 @click.option("--output", "-o", required=True, type=click.Path(),
               help="审计结果 JSONL 输出路径")
 @click.option("--overwrite", is_flag=True, default=False,
               help="忽略已有输出全部重跑（默认断点续跑：跳过已成功的切片，只补失败/新增的）")
+@click.option("--prescreen-rules", default=None, type=click.Path(),
+              help="预筛规则 YAML（默认 prompts/prescreen_rules.yaml）")
 def main(slices: str, config: str | None, provider: str | None, prompt: str,
-         output: str, overwrite: bool):
+         output: str, overwrite: bool, prescreen_rules: str | None):
     """把切片批量喂给 AI，输出审计结果 JSONL。"""
+
+    # ---------- 预筛规则（允许 CLI / config 覆盖默认路径） ----------
+    # 不传 --prescreen-rules 时用默认 prompts/prescreen_rules.yaml
+    rules_yaml_path = Path(prescreen_rules) if prescreen_rules else _RULES_YAML_DEFAULT
+    _reload_rules(rules_yaml_path)
+    if _PSC_RULES["rules_file"]:
+        click.echo(f"[INFO] 预筛规则加载自 {_PSC_RULES['rules_file'].name} "
+                   f"(strong={bool(_PSC_RULES['strong'])}, weak={bool(_PSC_RULES['weak'])}, "
+                   f"context={bool(_PSC_RULES['context'])}, whitelist={len(_PSC_RULES['whitelist'])})")
+    else:
+        click.echo("[WARN] prescreen_rules.yaml 未加载，使用 legacy fallback（单一大正则）")
 
     # ---------- 加载配置 ----------
     cfg = {}
@@ -796,7 +1108,15 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
         )
     elif provider_cfg == "claude":
         cc = cfg.get("claude", {})
-        api_key = os.environ.get("ANTHROPIC_API_KEY") or cc.get("api_key")
+        click.echo(
+            "[WARN] Claude 模式会把源码切片与 Prompt 发送到 api.anthropic.com；"
+            "敏感代码请改用 ollama/mock 本地模式", err=True)
+        cfg_key = cc.get("api_key")
+        if cfg_key and not (str(cfg_key).startswith("${") and str(cfg_key).endswith("}")):
+            click.echo(
+                "[WARN] config 里存在明文 api_key，请改用 ${ANTHROPIC_API_KEY} 环境变量，"
+                "并确认不要提交到仓库", err=True)
+        api_key = os.environ.get("ANTHROPIC_API_KEY") or cfg_key
         if not api_key:
             click.echo("[ERROR] Claude 需要 ANTHROPIC_API_KEY 环境变量或 config 里的 api_key", err=True)
             sys.exit(1)
@@ -804,11 +1124,47 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
         if api_key.startswith("${") and api_key.endswith("}"):
             env_var = api_key[2:-1]
             api_key = os.environ.get(env_var, "")
+            if not api_key:
+                click.echo(f"[ERROR] 环境变量 {env_var} 未设置或为空", err=True)
+                sys.exit(1)
         prov = ClaudeProvider(
             api_key=api_key,
             model=cc.get("model", "claude-sonnet-4-20250514"),
             timeout=cc.get("timeout_seconds", 180),
             max_tokens=cc.get("max_tokens", 4096),
+            retry_times=cc.get("retry_times", 2),
+            retry_backoff_seconds=cc.get("retry_backoff_seconds", 2),
+        )
+    elif provider_cfg == "deepseek":
+        dc = cfg.get("deepseek", {})
+        click.echo(
+            "[WARN] DeepSeek 模式会把源码切片与 Prompt 发送到 api.deepseek.com；"
+            "敏感代码请改用 ollama/mock 本地模式", err=True)
+        cfg_key = dc.get("api_key")
+        if cfg_key and not (str(cfg_key).startswith("${") and str(cfg_key).endswith("}")):
+            click.echo(
+                "[WARN] config 里存在明文 api_key（deepseek），请改用 ${DEEPSEEK_API_KEY} 环境变量，"
+                "并确认不要提交到仓库", err=True)
+        api_key = os.environ.get("DEEPSEEK_API_KEY") or cfg_key
+        if not api_key:
+            click.echo("[ERROR] DeepSeek 需要 DEEPSEEK_API_KEY 环境变量或 config 里的 api_key", err=True)
+            sys.exit(1)
+        # 支持 ${VAR} 占位符
+        if api_key.startswith("${") and api_key.endswith("}"):
+            env_var = api_key[2:-1]
+            api_key = os.environ.get(env_var, "")
+            if not api_key:
+                click.echo(f"[ERROR] 环境变量 {env_var} 未设置或为空", err=True)
+                sys.exit(1)
+        prov = DeepSeekProvider(
+            api_key=api_key,
+            model=dc.get("model", "deepseek-chat"),
+            timeout=dc.get("timeout_seconds", 300),
+            base_url=dc.get("base_url", "https://api.deepseek.com"),
+            max_tokens=dc.get("max_tokens", 4096),
+            temperature=temperature,
+            retry_times=dc.get("retry_times", 2),
+            retry_backoff_seconds=dc.get("retry_backoff_seconds", 2),
         )
     else:
         click.echo(f"[ERROR] 未知 provider：{provider_cfg}", err=True)
@@ -858,8 +1214,14 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
             "[INFO] 已有输出与当前源码/Prompt/模型指纹不匹配，相关切片将全部重跑",
             err=True,
         )
-    success_count = len(done)
+    # success_count 只统计真正送模型的成功切片；预筛跳过单独计数，
+    # 避免"全部模型调用失败但预筛若干条"被误判为 partial/ok。
+    success_count = sum(
+        1 for row in done.values()
+        if row.get("success") and not row.get("prescreened")
+    )
     fail_count = 0
+    prescreen_count = sum(1 for row in done.values() if row.get("prescreened"))
 
     # 预筛：无高危 sink 的切片不送模型，直接落一条空结果（可续跑、可追溯）
     prescreened = {
@@ -890,6 +1252,7 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
             "audit_context": audit_context,
             "snippet_stats": {"verified": 0, "quarantined": 0},
             "prescreened": True,
+            "model_audited": False,
         }
 
     # 按 slices.jsonl 的顺序重写可复用结果，保证输出稳定；失败/过期行全部重跑
@@ -899,7 +1262,7 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
                 f_out.write(json.dumps(done[key], ensure_ascii=False) + "\n")
         for key, c in prescreened.items():
             f_out.write(json.dumps(_prescreened_result(c, key), ensure_ascii=False) + "\n")
-        success_count += len(prescreened)
+        prescreen_count += len(prescreened)
         f_out.flush()
 
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -921,7 +1284,11 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
                     fail_count += 1
                 time.sleep(delay_ms / 1000.0)  # 防止限流
 
-    click.echo(f"[DONE] 审计完成：成功 {success_count} / 失败 {fail_count}，写入 {output}")
+    click.echo(
+        f"[DONE] 审计完成：送模型 {success_count + fail_count} 个，"
+        f"成功 {success_count} / 失败 {fail_count}；"
+        f"预筛跳过 {prescreen_count} 个（未送模型），写入 {output}"
+    )
 
     # ---------- 上下文预算自检 ----------
     if isinstance(prov, OllamaProvider) and prov.max_prompt_tokens:

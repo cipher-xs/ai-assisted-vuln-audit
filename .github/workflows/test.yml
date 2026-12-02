@@ -7,6 +7,11 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      # 真实 Provider 冒烟测试默认跳过，CI 不产生外部 API 调用与费用
+      RUN_LIVE_PROVIDER_TESTS: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,5 +22,5 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Run tests
-        run: python -m pytest tests -q
+      - name: Run tests (mock only)
+        run: pytest tests -q

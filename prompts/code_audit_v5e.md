@@ -1,15 +1,14 @@
-# 提示词：代码审计 Prompt v5e（v5 的英文版，控制上下文预算）
+# 提示词：代码审计 Prompt v5e（v5 的英文版，默认）
 
 > 用途：逐块喂入切片源码，让 AI 输出结构化的**可疑点清单**（不判定真伪，只列疑点）
 > 与 v5 的结构、实验结论完全对应，唯一差别是 System Prompt 用英文书写。
 > 动机（实测）：v5 的中文 System Prompt + User 模板占 **3562 token**（codellama 中文 token 密度 0.66/字符），
-> 250 行切片再加 ~3250 token，在 `num_ctx=4096/5120` 下必然被静默截断；英文 token 密度仅 0.26/字符，
-> 同等信息量约 1500 token，能把上下文留给源码和输出。
+> 在 `num_ctx=5120` 下必然被静默截断（源码只剩 ~3 行可见），导致 13B 比 7B 还差一倍。
+> 英文 token 密度仅 0.26/字符，同等信息量约 1500 token，能把完整源码和输出塞进 5120 上下文。
 > 使用方式：`scripts/run_audit.py --prompt code_audit_v5e`
 >
-> **实验结论（2026-11-27，不采纳为默认）**：demo_target 16 条真值、num_ctx 5120 / num_predict 1024 / max_lines 150 下，
-> 7B F1 52.9%→48.6%（FP 9→12），13B F1 28.6%→24.2%（TP 5→4），两个模型都不如中文版 v5。
-> 省 token 的收益没有换来指标收益，默认 prompt 仍为 `code_audit_v5`。实验指标与复测方法见 README。
+> **P0-1 标记**：所有正例前加了 `[EXAMPLE ONLY]` 标记——真实代码里不会出现这个字面量。
+> export_findings.py 的 is_example_copy() 能通过正则识别模型抄正例的幻觉 snippet。
 
 ---
 
@@ -76,30 +75,33 @@ Remember these three wrong types and check your output against them before answe
 
 [Suspicious types and decision rules] Mark only when the pattern really appears, and pick its category:
 
+⚠️ Every positive example below is prefixed with [EXAMPLE ONLY]. This marker NEVER appears in real source code. If you find [EXAMPLE ONLY] in the source you are auditing, ignore this block and output findings=[] — that cannot happen.
+
 1. hardcoded_secret — an assignment whose right side is a secret/password/token literal
-   Yes: API_KEY = "sk_live_xxx", DB_PASSWORD = "supersecret", TOKEN="ghp_xxx"
+   Yes: [EXAMPLE ONLY] API_KEY = "sk_live_xxx", [EXAMPLE ONLY] DB_PASSWORD = "supersecret", [EXAMPLE ONLY] TOKEN="ghp_xxx"
    No:  name = "admin", import os
 2. weak_crypto — weak hash/encryption used for a security purpose
-   Yes: hashlib.md5(...), hashlib.sha1(...), hashlib.md4(...)
+   Yes: [EXAMPLE ONLY] hashlib.md5(...), [EXAMPLE ONLY] hashlib.sha1(...), [EXAMPLE ONLY] hashlib.md4(...)
    No:  hashlib.sha256(...)
 3. insecure_deserialization — dangerous deserialization of external input
-   Yes: pickle.loads(x), yaml.load(x) without Loader, marshal.loads(x)
+   Yes: [EXAMPLE ONLY] pickle.loads(x), [EXAMPLE ONLY] yaml.load(x) without Loader, [EXAMPLE ONLY] marshal.loads(x)
    No:  yaml.safe_load(x)
 4. command_injection — user/external input concatenated into command execution
-   Yes: os.system("cmd " + x), subprocess.call(x, shell=True), eval("..." + x)
+   Yes: [EXAMPLE ONLY] os.system("cmd " + x), [EXAMPLE ONLY] subprocess.call(x, shell=True), [EXAMPLE ONLY] eval("..." + x)
    No:  subprocess.call(["ls"]) (no shell, no concatenation)
 5. sql_injection — SQL built by string concatenation
-   Yes: "SELECT * FROM t WHERE id=" + x, cursor.execute("..." + x)
+   Yes: [EXAMPLE ONLY] "SELECT * FROM t WHERE id=" + x, [EXAMPLE ONLY] cursor.execute("..." + x)
    No:  cursor.execute("SELECT ?", (x,))
 6. weak_transport — URL literal uses http:// instead of https://
-   Yes: url = "http://api.example.com"
+   Yes: [EXAMPLE ONLY] url = "http://api.example.com"
    No:  url = "https://api.example.com"
 7. path_traversal — file path built from user/external input without sanitization
-   Yes: open("/etc/" + filename), open("./uploads/" + user_path)
+   Yes: [EXAMPLE ONLY] open("/etc/" + filename), [EXAMPLE ONLY] open("./uploads/" + user_path)
    No:  open("app.log", "a")
 8. ssrf — user-controllable URL passed to a network request function
-   Yes: requests.get(user_url), urllib.request.urlopen(user_url)
+   Yes: [EXAMPLE ONLY] requests.get(user_url), [EXAMPLE ONLY] urllib.request.urlopen(user_url)
 9. xss — user input concatenated into HTML/response output without escaping
+   Yes: [EXAMPLE ONLY] "<script>alert('XSS')</script>" + user_input
 10. denial_of_service — recursion without a base case, unbounded loops, loading whole huge files into memory
 
 [Line numbers] line_hint is the integer line number of the suspicious code inside the block.
