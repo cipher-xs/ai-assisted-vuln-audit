@@ -130,9 +130,9 @@ Slice metadata:
 - Module: {{module_hint}} (ignore if None)
 
 Source:
-```{{lang}}
+{{src_fence}}{{lang}}
 {{source_chunk}}
-```
+{{src_fence}}
 
 Output JSON only, with no preface or explanation.
 Only include categories that really appear in the source; snippet must be verbatim.

@@ -22,5 +22,81 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Run tests (mock only)
+
+      - name: Verify editable install + console entry points
+        run: |
+          pip install -e . --no-deps
+          audit-pipeline --help > /dev/null
+          audit-benchmark --help > /dev/null
+          audit-sarif --help > /dev/null
+
+      - name: Run tests with coverage gate
+        run: |
+          coverage run -m pytest tests -q
+          coverage report
+
+  # Windows 是这套工具的主平台（README 用 winget / py -3.11 起步），而中文 Windows
+  # 默认代码页是 cp936：任何"print 一个 GBK 编不出的字符"都会让流水线在 print 里
+  # 崩掉。不设 PYTHONUTF8，专门保留默认代码页来复现这类问题。
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RUN_LIVE_PROVIDER_TESTS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Show code page
+        shell: pwsh
+        run: chcp
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify editable install + console entry points
+        run: |
+          pip install -e . --no-deps
+          audit-pipeline --help > $null
+          audit-sarif --help > $null
+
+      - name: Run tests (mock only, default code page)
         run: pytest tests -q
+
+  # macOS 覆盖：POSIX 锁（flock）路径与路径分隔符的另一半组合
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      RUN_LIVE_PROVIDER_TESTS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e . --no-deps
+      - name: Run tests
+        run: pytest tests -q
+
+  # 依赖审计：不阻断（漏洞是否可利用需人工判断），但要在 CI 里可见
+  dependency-audit:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: pip-audit
+        run: |
+          python -m pip install pip-audit
+          pip-audit -r requirements.txt || true

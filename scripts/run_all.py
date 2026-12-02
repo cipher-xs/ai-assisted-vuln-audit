@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -20,14 +21,38 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+try:  # 作为包使用（pip install -e . / python -m scripts.x）
+    from ._console import force_console_safe
+except ImportError:  # 直接 python scripts/x.py
+    from _console import force_console_safe
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
+
+# 子进程统一用 UTF-8 输出：本进程按字节捕获后显式按 UTF-8 解码。
+# 不这么做的话，子进程在中文 Windows 上会以 cp936 编码输出，中文/emoji 混排时
+# 要么在子进程里 UnicodeEncodeError，要么在父进程解码时变成乱码。
+_CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 # ---------- 工具函数 ----------
 
 def _now_tag() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+def _decode(data: bytes | str | None) -> str:
+    """把子进程输出统一解成字符串。
+
+    text=False 捕获回来的是 bytes；旧调用点/测试可能塞 str 进来，一并兼容。
+    解码失败按 utf-8 + replace 处理：宁可出现 `?`，也不要因为日志编码让整条
+    流水线失败。
+    """
+    if data is None:
+        return ""
+    if isinstance(data, str):
+        return data
+    return data.decode("utf-8", errors="replace")
 
 
 def _run_step(name: str, cmd: list[str], cwd: Path, timeout: int = 600) -> dict[str, Any]:
@@ -42,8 +67,8 @@ def _run_step(name: str, cmd: list[str], cwd: Path, timeout: int = 600) -> dict[
             cmd,
             cwd=str(cwd),
             capture_output=True,
-            text=True,
             timeout=timeout,
+            env=_CHILD_ENV,
         )
     except subprocess.TimeoutExpired as e:
         return {
@@ -52,23 +77,26 @@ def _run_step(name: str, cmd: list[str], cwd: Path, timeout: int = 600) -> dict[
             "exit_code": None,
             "duration_s": time.monotonic() - t0,
             "error": f"Timeout after {timeout}s",
-            "stdout": (e.stdout or "")[:2000],
-            "stderr": (e.stderr or "")[:2000],
+            "stdout": _decode(e.stdout)[:2000],
+            "stderr": _decode(e.stderr)[:2000],
         }
 
+    proc_stdout = _decode(proc.stdout)
+    proc_stderr = _decode(proc.stderr)
+
     duration = time.monotonic() - t0
-    if proc.stdout:
-        print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
-    if proc.stderr:
-        print(proc.stderr, file=sys.stderr, end="" if proc.stderr.endswith("\n") else "\n")
+    if proc_stdout:
+        print(proc_stdout, end="" if proc_stdout.endswith("\n") else "\n")
+    if proc_stderr:
+        print(proc_stderr, file=sys.stderr, end="" if proc_stderr.endswith("\n") else "\n")
 
     return {
         "name": name,
         "ok": proc.returncode == 0,
         "exit_code": proc.returncode,
         "duration_s": round(duration, 2),
-        "stdout": proc.stdout,
-        "stderr": proc.stderr,
+        "stdout": proc_stdout,
+        "stderr": proc_stderr,
     }
 
 
@@ -211,6 +239,7 @@ def run_pipeline(
     max_slices: int = 0,
     partition_status: str | None = None,
     ground_truth: Path | None = None,
+    with_baseline: bool = False,
 ) -> dict[str, Any]:
     """执行完整工作流，返回结构化的 run_manifest dict。"""
 
@@ -234,11 +263,13 @@ def run_pipeline(
 
     # ---------- Step 1: 切片 ----------
     slices_path = run_dir / "slices.jsonl"
+    slices_meta_path = run_dir / "slices_meta.json"
     step1 = _run_step(
         "slice",
         [sys.executable, str(SCRIPTS / "slice_source.py"),
          "--target", str(target),
-         "--output", str(slices_path)] +
+         "--output", str(slices_path),
+         "--sidecar", str(slices_meta_path)] +
         (["--config", str(config)] if config and config.exists() else []),
         ROOT,
     )
@@ -256,6 +287,19 @@ def run_pipeline(
         manifest["finished_at"] = datetime.now().isoformat()
         _write_manifest(run_dir, manifest)
         return manifest
+
+    # 切片器旁路清单：被跳过的文件、编码异常的文件——不落进 manifest 就等于"报告看起来全覆盖"
+    if slices_meta_path.exists():
+        try:
+            manifest["slices_meta"] = json.loads(
+                slices_meta_path.read_text(encoding="utf-8"))
+            meta = manifest["slices_meta"]
+            manifest["steps"]["slice"]["skipped_files"] = len(meta.get("skipped") or [])
+            manifest["steps"]["slice"]["encoding_issues"] = len(meta.get("encoding_issues") or [])
+            for item in (meta.get("skipped") or [])[:5]:
+                print(f"[WARN] 未审计文件：{item.get('file')}（{item.get('reason')}）")
+        except (OSError, json.JSONDecodeError) as exc:
+            manifest["steps"]["slice"]["sidecar_error"] = str(exc)[:200]
 
     # ---------- Step 1.5: max_slices 快速验证 ----------
     if max_slices and max_slices > 0:
@@ -350,6 +394,37 @@ def run_pipeline(
         if not gate_ok:
             manifest["steps"]["export"][f"{fname}_note"] = gate_msg
 
+    # ---------- Step 3.4: SARIF（互操作契约，始终产出） ----------
+    # 没有 SARIF，结果就进不了 GitHub Code Scanning / DefectDojo，也谈不上基线 diff。
+    # 用进程内调用而不是子进程：这样能直接把本次 manifest 的 provider/target 写进元数据。
+    sarif_path = run_dir / "findings.sarif"
+    summary_path = run_dir / "findings_summary.json"
+    if summary_path.exists():
+        sarif_started = time.monotonic()
+        try:
+            if str(SCRIPTS) not in sys.path:
+                sys.path.insert(0, str(SCRIPTS))
+            import export_sarif  # 延迟导入，避免 SARIF 逻辑影响主流程启动
+            sarif_doc = export_sarif.build_sarif(
+                json.loads(summary_path.read_text(encoding="utf-8")), manifest)
+            sarif_path.write_text(
+                json.dumps(sarif_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            manifest["steps"]["sarif"] = {
+                "ok": True,
+                "exit_code": 0,
+                "duration_s": round(time.monotonic() - sarif_started, 2),
+                "results": len(sarif_doc["runs"][0]["results"]),
+                "path": str(sarif_path),
+            }
+        except Exception as exc:  # SARIF 失败不该让证据结果作废
+            manifest["steps"]["sarif"] = {
+                "ok": False, "exit_code": 1,
+                "duration_s": round(time.monotonic() - sarif_started, 2),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+    else:
+        manifest["steps"]["sarif"] = {"skipped": True, "note": "findings_summary.json 缺失"}
+
     # ---------- Step 3.5: 复核分区导出（派生视图，可选） ----------
     if partition_status is not None:
         reviews_path = run_dir / "reviews.json"
@@ -385,6 +460,7 @@ def run_pipeline(
     # ---------- Step 4: benchmark（可选） ----------
     bench_report_path = run_dir / "benchmark_report.txt"
     bench_json_path = run_dir / "benchmark_result.json"
+    bench_ran = False
     demo_dir = (ROOT / "demo_target").resolve()
     try:
         is_demo_target = target.resolve().is_relative_to(demo_dir)
@@ -400,10 +476,14 @@ def run_pipeline(
                     "如需评测请用 --ground-truth 指定真值文件",
         }
     else:
+        bench_ran = True
         bench_cmd = [
             sys.executable, str(SCRIPTS / "benchmark.py"),
             "--results", str(audit_path),
             "--json-out", str(bench_json_path),
+            # F1 是 R/P 的非线性组合，没有解析区间；每次 run 都带上 bootstrap，
+            # 免得单次 F1 被当成确定结论引用。
+            "--bootstrap", "200",
         ]
         if ground_truth is not None:
             bench_cmd += ["--ground-truth", str(ground_truth)]
@@ -421,6 +501,47 @@ def run_pipeline(
             "report_path": str(bench_report_path),
             "result_path": str(bench_json_path) if bench_json_path.exists() else None,
         }
+
+    # ---------- Step 4.5: 确定性规则基线（可选，但强烈建议跑一次） ----------
+    # 回答"这些洞到底需不需要 LLM"：同一份切片、同一套真值，用规则跑一遍同台对比。
+    # 基线失败不阻断主流程，只记录状态。
+    if with_baseline:
+        baseline_path = run_dir / "baseline_results.jsonl"
+        step_b = _run_step(
+            "baseline",
+            [sys.executable, str(SCRIPTS / "run_baseline.py"),
+             "--slices", str(slices_path),
+             "--output", str(baseline_path)],
+            ROOT,
+        )
+        manifest["steps"]["baseline"] = {
+            "ok": step_b["ok"],
+            "exit_code": step_b["exit_code"],
+            "duration_s": step_b["duration_s"],
+            "note": "确定性规则基线（无 LLM），与模型结果同切片同真值",
+        }
+        if step_b.get("error"):
+            manifest["steps"]["baseline"]["error"] = step_b["error"]
+        if step_b["ok"] and baseline_path.exists() and bench_ran:
+            baseline_metrics = run_dir / "baseline_metrics.json"
+            baseline_report = run_dir / "benchmark_baseline_report.txt"
+            b_cmd = [
+                sys.executable, str(SCRIPTS / "benchmark.py"),
+                "--results", str(baseline_path),
+                "--json-out", str(baseline_metrics),
+                "--bootstrap", "200",
+            ]
+            if ground_truth is not None:
+                b_cmd += ["--ground-truth", str(ground_truth)]
+            step_bb = _run_step("baseline_benchmark", b_cmd, ROOT)
+            with open(baseline_report, "w", encoding="utf-8") as f:
+                f.write(step_bb.get("stdout", ""))
+            manifest["steps"]["baseline"]["benchmark_ok"] = step_bb["ok"]
+            manifest["steps"]["baseline"]["report_path"] = str(baseline_report)
+            manifest["steps"]["baseline"]["result_path"] = (
+                str(baseline_metrics) if baseline_metrics.exists() else None)
+            if step_bb["ok"]:
+                _print_head_to_head(run_dir)
 
     # ---------- 最终状态汇总 ----------
     step_flags = [
@@ -450,8 +571,13 @@ def run_pipeline(
         "audit": str(audit_path),
         "summary": str(run_dir / "findings_summary.json"),
         "report": str(run_dir / "findings_report.md"),
+        "sarif": str(sarif_path) if sarif_path.exists() else None,
         "benchmark": str(bench_report_path) if bench_report_path.exists() else None,
         "benchmark_result": str(bench_json_path) if bench_json_path.exists() else None,
+        "baseline": str(run_dir / "baseline_results.jsonl")
+        if (run_dir / "baseline_results.jsonl").exists() else None,
+        "baseline_report": str(run_dir / "benchmark_baseline_report.txt")
+        if (run_dir / "benchmark_baseline_report.txt").exists() else None,
     }
     _write_manifest(run_dir, manifest)
     return manifest
@@ -517,7 +643,7 @@ def _print_context_budget_warning(prompt: str, config: Path | None) -> None:
     prompt_token_map = {
         "code_audit_v5": 3562,    # 中文，含 System Prompt + User 模板
         "code_audit_v5e": 1500,   # 英文，压缩版
-        "code_audit_v5f": 1560,   # v5e + weak_transport 修复（多~60 token）
+        "code_audit_v5f": 1640,   # v5e + weak_transport 修复 + 不可信输入声明/动态围栏
         "code_audit_v2": 3000,
         "code_audit_v3": 3200,
         "code_audit_v4": 3100,
@@ -536,15 +662,47 @@ def _print_context_budget_warning(prompt: str, config: Path | None) -> None:
           f"预算={budget} tok")
 
     if total_est <= budget:
-        print(f"[BUDGET] ✅ 预估 {total_est} ≤ 预算 {budget}，不会被截断")
+        print(f"[BUDGET][OK]   预估 {total_est} ≤ 预算 {budget}，不会被截断")
     elif total_est <= budget + 200:
-        print(f"[BUDGET] ⚠️  预估 {total_est} 略超预算 {budget}，源码可能被截断部分行")
+        print(f"[BUDGET][WARN] 预估 {total_est} 略超预算 {budget}，源码可能被截断部分行")
     else:
-        print(f"[BUDGET] ❌ 预估 {total_est} 远超预算 {budget}！源码会被静默截断，"
+        print(f"[BUDGET][FAIL] 预估 {total_est} 远超预算 {budget}！源码会被静默截断，"
               f"模型只能看到前 ~{budget - est_prompt - est_meta} 行")
         print(f"[BUDGET]    建议：把 max_lines_per_chunk 减到 {max(10, (budget - est_prompt - est_meta) // 13)} 行，"
               f"或把 num_ctx 提到 {num_predict + total_est + 200}+")
     print()
+
+
+def _print_head_to_head(run_dir: Path) -> None:
+    """打印"模型 vs 确定性规则"的同台对比。
+
+    这是整个项目最该有的一张表：如果规则基线在召回/精确上都不输，
+    那 LLM 的 token 成本就需要别的理由来证明（例如语义类、跨函数）。
+    """
+    try:
+        llm = json.loads((run_dir / "benchmark_result.json").read_text(encoding="utf-8"))
+        base = json.loads((run_dir / "baseline_metrics.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"[H2H] 跳过对比：{exc}")
+        return
+
+    ctx = llm.get("audit_context") or {}
+    llm_name = f"{ctx.get('provider', 'llm')}:{ctx.get('model', '-')}"
+    rows = [(llm_name, llm), ("baseline-regex", base)]
+    print(f"\n{'=' * 62}")
+    print(" [H2H] 同切片 / 同真值：模型 vs 确定性规则")
+    print(f"{'=' * 62}")
+    print(f"  {'system':<26}{'TP':>4}{'FP':>4}{'FN':>4}{'Recall':>9}{'Precision':>11}{'F1':>8}")
+    print("  " + "-" * 58)
+    for name, m in rows:
+        print(f"  {name[:26]:<26}{m['tp']:>4}{m['fp']:>4}{m['fn']:>4}"
+              f"{m['recall'] * 100:>8.1f}%{m['precision'] * 100:>10.1f}%{m['f1'] * 100:>7.1f}%")
+    delta = (base["f1"] - llm["f1"]) * 100
+    verdict = "规则基线更高" if delta > 0 else "模型更高"
+    print(f"\n  F1 差：{delta:+.1f}pp（{verdict}）。"
+          "基线更大的意义在于成本：它不花 token，也不会有幻觉。")
+    print("  注意：当前真值全是\"单行 sink\"型，正好是规则引擎的舒适区；"
+          "结论不能外推到语义类漏洞。")
 
 
 def _write_manifest(run_dir: Path, manifest: dict[str, Any]) -> None:
@@ -639,6 +797,7 @@ def _aggregate_run_metrics(run_dirs: list[Path], target: Path,
 
 def main() -> int:
     """CLI：run_all.py --target demo_target [--config config/config.yaml] [--prompt code_audit_v5] [--provider ollama] [--skip-benchmark] [--output-dir ...]"""
+    force_console_safe()
     import argparse
 
     p = argparse.ArgumentParser(
@@ -649,7 +808,7 @@ def main() -> int:
     p.add_argument("--config", "-c", default=str(ROOT / "config" / "config.yaml"),
                    help="YAML 配置文件（默认 config/config.yaml）")
     p.add_argument("--prompt", default="code_audit_v5f",
-                   help="审计 prompt（prompts/ 下的文件名，不带 .md；默认 code_audit_v5f，约 1560 token，能塞进 5120 num_ctx）")
+                   help="审计 prompt（prompts/ 下的文件名，不带 .md；默认 code_audit_v5f，约 1640 token，能塞进 5120 num_ctx）")
     p.add_argument("--provider", choices=["ollama", "claude", "deepseek", "mock"], default=None,
                    help="覆盖配置里的 provider（默认读 config.yaml）")
     p.add_argument("--skip-benchmark", action="store_true",
@@ -667,6 +826,9 @@ def main() -> int:
                         "不带值=全部分区，也可传逗号分隔：pending,confirmed,...")
     p.add_argument("--ground-truth", default=None,
                    help="benchmark 用的外部真值 JSON/YAML；不传则仅当 target 是内置 demo_target 时才跑 benchmark")
+    p.add_argument("--with-baseline", action="store_true",
+                   help="额外跑一遍确定性规则基线（baseline/rules.yaml），与模型结果同台对比；"
+                        "不花 token，用于回答\"这些洞到底需不需要 LLM\"")
     args = p.parse_args()
 
     target = Path(args.target).resolve()
@@ -707,6 +869,7 @@ def main() -> int:
             max_slices=args.max_slices,
             partition_status=args.partition_status,
             ground_truth=ground_truth,
+            with_baseline=args.with_baseline,
         )
         _print_run_summary(manifest)
         statuses.append(manifest.get("status", "unknown"))

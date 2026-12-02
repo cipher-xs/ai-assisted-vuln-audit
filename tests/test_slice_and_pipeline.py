@@ -133,6 +133,81 @@ def test_mock_pipeline_end_to_end(tmp_path):
     assert row["snippet_stats"]["quarantined"] == 0
     summary = json.loads((run_dir / "findings_summary.json").read_text(encoding="utf-8"))
     assert summary["stats"]["unique_findings_count"] >= 1
+    # SARIF 是互操作契约：每次 run 都必须产出，否则 CI/代码扫描接不进来
+    sarif = json.loads((run_dir / "findings.sarif").read_text(encoding="utf-8"))
+    assert sarif["version"] == "2.1.0"
+    assert sarif["runs"][0]["results"]
+    # 切片旁路清单：跳过/编码异常必须可见
+    meta = json.loads((run_dir / "slices_meta.json").read_text(encoding="utf-8"))
+    assert meta["chunks"] == manifest["steps"]["audit"]["slices_total"]
+
+
+def test_pipeline_survives_gbk_console(tmp_path):
+    """中文 Windows 默认代码页是 cp936；装饰性 emoji 不能让整条流水线崩掉。
+
+    回归点：run_all.py 的 `[BUDGET] ✅ / ⚠️ / ❌` 在 cp936 控制台下抛
+    UnicodeEncodeError，README 里"秒级验证工作流编排"的 mock 命令直接 exit 1、
+    零产物；而 CI 设了 PYTHONUTF8=1，恰好把本地必现的问题遮住了。
+    这里强制子进程用 cp936 输出，验证链路仍然跑通。
+    """
+    import os
+
+    target = tmp_path / "gbk_target"
+    target.mkdir()
+    (target / "a.py").write_text('password = "supersecret"\neval(user_input)\n', encoding="utf-8")
+    run_dir = tmp_path / "gbk_run"
+    cmd = [
+        sys.executable, str(ROOT / "scripts" / "run_all.py"),
+        "--target", str(target), "--provider", "mock",
+        "--output-dir", str(run_dir), "--skip-benchmark",
+    ]
+    env = {**os.environ, "PYTHONIOENCODING": "cp936", "PYTHONUTF8": "0"}
+    completed = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=90, env=env)
+    output = (completed.stdout + completed.stderr).decode("cp936", errors="replace")
+    assert completed.returncode == 0, output
+    assert "UnicodeEncodeError" not in output
+    manifest = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["status"] == "ok"
+
+
+def test_run_all_decodes_child_output_as_utf8():
+    """子进程固定按 UTF-8 输出，父进程按 UTF-8 解码，不再依赖本机 locale。"""
+    assert run_all._decode("中文切片".encode("utf-8")) == "中文切片"
+    assert run_all._decode(None) == ""
+    assert run_all._decode("已是字符串") == "已是字符串"
+
+
+def test_run_all_with_baseline_produces_head_to_head(tmp_path):
+    """--with-baseline 必须真的跑规则基线，并把对比结果落进 manifest。
+
+    这是"这些洞到底需不需要 LLM"的证据链：没有它，项目就只是"我们用了 AI"。
+    """
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "a.py").write_text(
+        'import hashlib\nh = hashlib.md5(data).hexdigest()\n', encoding="utf-8")
+    run_dir = tmp_path / "run_baseline"
+    cmd = [
+        sys.executable, str(ROOT / "scripts" / "run_all.py"),
+        "--target", str(target), "--provider", "mock",
+        "--output-dir", str(run_dir), "--with-baseline",
+    ]
+    completed = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=120)
+    output = (completed.stdout + completed.stderr).decode("utf-8", errors="replace")
+    assert completed.returncode == 0, output
+
+    manifest = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["steps"]["baseline"]["ok"] is True
+    assert (run_dir / "baseline_results.jsonl").exists()
+    baseline_rows = [
+        json.loads(line)
+        for line in (run_dir / "baseline_results.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert baseline_rows[0]["audit_context"]["provider"] == "baseline-regex"
+    assert "baseline" in manifest["artifacts"]
+    # 非 demo target 默认跳 benchmark，但基线本身仍应产出
+    assert manifest["artifacts"]["baseline"]
 
 
 def test_run_all_max_slices_filters_input(tmp_path):
@@ -246,3 +321,36 @@ def test_run_all_partition_status(tmp_path):
     assert (run_dir / "findings_by_status.md").exists()
     # 证据报告不被分区导出覆盖
     assert (run_dir / "findings_report.md").exists()
+
+
+def test_slice_decodes_gbk_and_records_encoding(tmp_path):
+    """中文遗留项目常见 GBK：必须解码正确，并把编码/替换字符记在切片里。"""
+    source = tmp_path / "legacy.py"
+    source.write_bytes(('# 登录模块\nname = "测试"\n').encode("gbk"))
+    chunks = slice_source.slice_file(source, 120, 20)
+    assert chunks
+    first = chunks[0]
+    assert first["encoding"] in ("gb18030", "gbk")
+    assert first["replacement_chars"] == 0
+    assert "测试" in first["source_chunk"]
+
+
+def test_slice_sidecar_lists_skipped_files(tmp_path):
+    """被跳过的文件必须进 sidecar，否则报告会看起来"全覆盖"。"""
+    target = tmp_path / "repo"
+    target.mkdir()
+    (target / "ok.py").write_text("print(1)\n", encoding="utf-8")
+    (target / "huge.py").write_text("x = 1\n" * 5000, encoding="utf-8")  # 超过 1KB 上限
+
+    slices = tmp_path / "slices.jsonl"
+    sidecar = tmp_path / "slices_meta.json"
+    result = CliRunner().invoke(slice_source.main, [
+        "--target", str(target), "--output", str(slices),
+        "--max-file-kb", "1", "--sidecar", str(sidecar),
+    ])
+    assert result.exit_code == 0, result.output
+    meta = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert meta["files_discovered"] == 2
+    assert meta["files_sliced"] == 1
+    assert meta["chunks"] >= 1
+    assert any(item["file"].endswith("huge.py") for item in meta["skipped"])

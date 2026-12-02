@@ -710,3 +710,86 @@ def test_export_report_embeds_review_status_from_reviews_json(tmp_path):
     summary2 = json.loads((out / "findings_summary.json").read_text(encoding="utf-8"))
     assert summary2["run_quality"]["review"]["confirmed"] == 1
     assert summary2["run_quality"]["review"]["pending"] == 0
+
+
+def test_benchmark_recall_ceiling_separates_prescreened_truth(tmp_path):
+    """预筛跳过的真值不算模型漏报：Recall ceiling 必须低于 100%，Recall@audited 单独给。"""
+    truth = [
+        {"file": "demo_target/a.py", "line": 10, "category": "sql_injection"},
+        {"file": "demo_target/a.py", "line": 50, "category": "sql_injection"},
+    ]
+    rows = [
+        {"success": True, "prescreened": True,
+         "chunk_meta": {"file": "demo_target/a.py", "line_start": 1, "line_end": 30},
+         "parsed": {"findings": []}},
+        {"success": True,
+         "chunk_meta": {"file": "demo_target/a.py", "line_start": 31, "line_end": 60},
+         "parsed": {"findings": [{
+             "category": "sql_injection", "snippet": "cursor.execute(sql)",
+             "line_hint": 19, "snippet_verified": True, "snippet_line": 50,
+         }]}},
+    ]
+    path = tmp_path / "audit.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+
+    m = benchmark.evaluate(str(path), truth)
+    assert m["truth_prescreened_only"] == 1
+    assert m["truth_audited"] == 1
+    assert m["recall_ceiling"] == 0.5
+    assert m["recall"] == 0.5
+    assert m["recall_at_audited"] == 1.0
+    assert m["unaudited_truths"][0]["state"] == "prescreened"
+
+
+def test_benchmark_counts_truth_outside_any_chunk(tmp_path):
+    """真值落在切片覆盖之外时，必须显示为 no_chunk，而不是悄悄算成 FN。"""
+    truth = [{"file": "demo_target/a.py", "line": 999, "category": "sql_injection"}]
+    rows = [{"success": True,
+             "chunk_meta": {"file": "demo_target/a.py", "line_start": 1, "line_end": 30},
+             "parsed": {"findings": []}}]
+    path = tmp_path / "audit.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+
+    m = benchmark.evaluate(str(path), truth)
+    assert m["truth_no_chunk"] == 1
+    assert m["recall_ceiling"] == 0.0
+    assert m["unaudited_truths"][0]["state"] == "no_chunk"
+
+
+def test_mcnemar_exact_p_values():
+    assert benchmark.mcnemar_exact(0, 0) == 1.0
+    # 5:0 的双侧精确 p = 2 * (1/32)
+    assert abs(benchmark.mcnemar_exact(5, 0) - 0.0625) < 1e-9
+    # 对称
+    assert benchmark.mcnemar_exact(3, 1) == benchmark.mcnemar_exact(1, 3)
+    # 均衡的不一致对 -> p 接近 1
+    assert benchmark.mcnemar_exact(2, 2) > 0.5
+
+
+def test_compare_runs_reports_paired_counts(tmp_path):
+    truth = [{"file": "demo_target/a.py", "line": 10, "category": "sql_injection"},
+             {"file": "demo_target/a.py", "line": 20, "category": "sql_injection"},
+             {"file": "demo_target/a.py", "line": 30, "category": "sql_injection"}]
+
+    def row(hit_lines):
+        # 每行用不同 snippet：v2 会把"同片段、行距<=20"的标记合并成一个单元，
+        # 同片段会让本测试测到的是去重逻辑而不是配对逻辑
+        findings = [{"category": "sql_injection", "snippet": f"cursor.execute(sql_{line})",
+                     "line_hint": line, "snippet_verified": True, "snippet_line": line}
+                    for line in hit_lines]
+        return {"success": True,
+                "chunk_meta": {"file": "demo_target/a.py", "line_start": 1, "line_end": 40},
+                "parsed": {"findings": findings}}
+
+    a = tmp_path / "a.jsonl"
+    b = tmp_path / "b.jsonl"
+    a.write_text(json.dumps(row([10, 20])), encoding="utf-8")
+    b.write_text(json.dumps(row([10, 30])), encoding="utf-8")
+
+    comparison = benchmark.compare_runs(str(a), str(b), truth)
+    assert comparison["both_hit"] == 1
+    assert comparison["only_a"] == 1
+    assert comparison["only_b"] == 1
+    assert comparison["neither"] == 0  # 三条真值分别被"都中/仅A/仅B"覆盖
+    assert comparison["mcnemar_p"] == 1.0
+    assert comparison["a"]["tp"] == 2 and comparison["b"]["tp"] == 2

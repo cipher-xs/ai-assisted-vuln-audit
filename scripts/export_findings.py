@@ -19,6 +19,11 @@ from pathlib import Path
 
 import click
 
+try:  # 作为包使用（pip install -e . / python -m scripts.x）
+    from ._console import force_console_safe
+except ImportError:  # 直接 python scripts/x.py
+    from _console import force_console_safe
+
 
 # ============================================================================
 # 报告口径：风险分级 / 审查优先级 / 复核状态
@@ -888,6 +893,7 @@ def export_run(results_path: str, output_dir: str,
 def main(results: str, output_dir: str, reviews: str | None,
          status_filter: str | None):
     """导出可疑点清单：结构化 JSON + 人工可读 Markdown。"""
+    force_console_safe()
     summary = export_run(results, output_dir, reviews)
     json_path = Path(output_dir) / "findings_summary.json"
     md_path = Path(output_dir) / "findings_report.md"

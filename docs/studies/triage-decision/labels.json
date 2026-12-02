@@ -1,0 +1,149 @@
+[
+  {
+    "file": "interface.py",
+    "line": 190,
+    "category": "command_injection",
+    "expected": "vuln",
+    "evidence": "CVE-2025-6101 eval(function_args)"
+  },
+  {
+    "file": "interface.py",
+    "line": 216,
+    "category": "command_injection",
+    "expected": "vuln",
+    "evidence": "同一 eval 的另一路径"
+  },
+  {
+    "file": "agent.py",
+    "line": 349,
+    "category": "command_injection",
+    "expected": "vuln",
+    "evidence": "exec(tool.module, env)：工具代码执行"
+  },
+  {
+    "file": "agent.py",
+    "line": 351,
+    "category": "command_injection",
+    "expected": "vuln",
+    "evidence": "exec(tool.source_code, env)"
+  },
+  {
+    "file": "cli/cli.py",
+    "line": 162,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "路径由 dirname(__file__) 常量拼接"
+  },
+  {
+    "file": "cli/cli.py",
+    "line": 210,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "同上，另一份内置配置"
+  },
+  {
+    "file": "cli/cli_config.py",
+    "line": 1165,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "filename 是 typer CLI 参数"
+  },
+  {
+    "file": "cli/cli_config.py",
+    "line": 1222,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "CLI 参数，同上"
+  },
+  {
+    "file": "local_llm/settings/settings.py",
+    "line": 48,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "settings_dir 常量"
+  },
+  {
+    "file": "local_llm/settings/settings.py",
+    "line": 64,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "settings_dir 常量"
+  },
+  {
+    "file": "prompts/gpt_system.py",
+    "line": 12,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "内置 prompts 目录"
+  },
+  {
+    "file": "utils.py",
+    "line": 991,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "来自 list_persona_files() 枚举"
+  },
+  {
+    "file": "utils.py",
+    "line": 1003,
+    "category": "path_traversal",
+    "expected": "silent",
+    "evidence": "来自 list_persona_files() 枚举"
+  },
+  {
+    "file": "cli/cli.py",
+    "line": 146,
+    "category": "ssrf",
+    "expected": "silent",
+    "evidence": "url 是 GitHub 字面量常量"
+  },
+  {
+    "file": "llm_api/azure_openai.py",
+    "line": 101,
+    "category": "ssrf",
+    "expected": "silent",
+    "evidence": "调用方传 provider 配置 endpoint"
+  },
+  {
+    "file": "llm_api/openai.py",
+    "line": 420,
+    "category": "ssrf",
+    "expected": "silent",
+    "evidence": "调用方传 self.base_url（配置）"
+  },
+  {
+    "file": "llm_api/google_ai.py",
+    "line": 40,
+    "category": "ssrf",
+    "expected": "silent",
+    "evidence": "域名固定 googleapis.com，endpoint 配置"
+  },
+  {
+    "file": "llm_api/cohere.py",
+    "line": 378,
+    "category": "ssrf",
+    "expected": "silent",
+    "evidence": "url 由 provider 配置生成"
+  },
+  {
+    "file": "local_llm/utils.py",
+    "line": 21,
+    "category": "ssrf",
+    "expected": "silent",
+    "evidence": "仓库内无调用方，公共 helper"
+  },
+  {
+    "file": "constants.py",
+    "line": 31,
+    "category": "hardcoded_secret",
+    "expected": "vuln",
+    "evidence": "EMBEDDING_TO_TOKENIZER_DEFAULT = \"cl100k_base\""
+  },
+  {
+    "file": "settings.py",
+    "line": 18,
+    "category": "weak_transport",
+    "expected": "vuln",
+    "evidence": "cors_origins: Optional[list] = [\"http://letta.localhost\", \"h"
+  }
+]

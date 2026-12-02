@@ -1,0 +1,141 @@
+"""确定性规则基线（scripts/run_baseline.py）。
+
+这些测试守住一件事：基线必须是"诚实的对手"。如果哪天有人把 baseline 规则写残了，
+或者 benchmark 又把基线结果特殊对待，这里要立刻红。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import benchmark  # noqa: E402
+import run_baseline  # noqa: E402
+import slice_source  # noqa: E402
+
+DEMO = ROOT / "demo_target"
+SOURCE_SUFFIXES = {".py", ".go", ".java"}
+
+
+def _demo_slices(tmp_path: Path) -> Path:
+    """把 demo_target 切片成 slices.jsonl（与真实流水线同参数）。"""
+    rows = []
+    for path in sorted(p for p in DEMO.rglob("*") if p.suffix in SOURCE_SUFFIXES):
+        rows.extend(slice_source.slice_file(path, 120, 20))
+    assert rows, "demo_target 没切出任何切片"
+    slices = tmp_path / "slices.jsonl"
+    slices.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    return slices
+
+
+def test_rules_load_and_compile():
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    assert len(rules) >= 8
+    categories = {r["category"] for r in rules}
+    # 与 prompt / 真值口径保持同一套类别
+    assert {"sql_injection", "command_injection", "weak_crypto",
+            "hardcoded_secret", "weak_transport", "path_traversal",
+            "ssrf", "insecure_deserialization"} <= categories
+    assert run_baseline.rules_fingerprint(rules) == run_baseline.rules_fingerprint(rules)
+
+
+def test_rules_fingerprint_changes_with_patterns():
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    before = run_baseline.rules_fingerprint(rules)
+    mutated = [dict(r) for r in rules]
+    mutated[0]["pattern"] = mutated[0]["pattern"] + "(?!x)"
+    assert run_baseline.rules_fingerprint(mutated) != before
+
+
+def test_scan_slice_reports_line_and_verbatim_snippet():
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    source = 'import hashlib\nh = hashlib.md5(data).hexdigest()\n'
+    findings = run_baseline.scan_slice(source, rules)
+    assert findings
+    hit = findings[0]
+    assert hit["category"] == "weak_crypto"
+    assert hit["line_hint"] == 2
+    # snippet 必须能在切片里逐字找到，否则会被 snippet 校验隔离
+    assert hit["snippet"] in source
+
+
+def test_baseline_beats_chance_on_demo_truth(tmp_path):
+    """基线在 demo 真值上必须显著优于随机：这是"确定性规则"的底线。
+
+    同时把阈值写成下限而不是精确值——规则可以继续加强，但不能退化。
+    """
+    slices = _demo_slices(tmp_path)
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    chunks = [json.loads(line) for line in slices.read_text(encoding="utf-8").splitlines() if line]
+    rows = run_baseline.run_regex(chunks, rules)
+
+    out = tmp_path / "baseline_results.jsonl"
+    out.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                   encoding="utf-8")
+    metrics = benchmark.evaluate(str(out))
+    assert metrics["tp"] >= 25, metrics["misses"]
+    assert metrics["recall"] >= 0.8, metrics["recall"]
+    assert metrics["precision"] >= 0.7, metrics["false_positives"]
+
+
+def test_semgrep_json_conversion_maps_category_and_slice(tmp_path):
+    """转换逻辑必须独立于 semgrep 二进制可测（CI 里 semgrep 可能根本跑不起来）。"""
+    chunk = {
+        "file": str(DEMO / "auth" / "login.py"),
+        "line_start": 1,
+        "line_end": 41,
+        "source_chunk": (DEMO / "auth" / "login.py").read_text(encoding="utf-8"),
+        "source_sha256": "deadbeef",
+    }
+    payload = {
+        "results": [{
+            "check_id": "audit.auth.string-concat-sql",
+            "path": chunk["file"],
+            "start": {"line": 20},
+            "extra": {
+                "message": "SQL 拼接",
+                "lines": '    query = "SELECT password FROM users WHERE name = \'" + username + "\'"',
+                "metadata": {"category": "sql_injection", "cwe": "CWE-89"},
+            },
+        }]
+    }
+    rows = run_baseline.convert_semgrep_json(payload, [chunk])
+    assert len(rows) == 1
+    findings = rows[0]["parsed"]["findings"]
+    assert findings[0]["category"] == "sql_injection"
+    assert findings[0]["line_hint"] == 20
+    assert rows[0]["audit_context"]["provider"] == "baseline-semgrep"
+
+
+def test_semgrep_results_outside_slice_are_ignored(tmp_path):
+    chunk = {"file": "a.py", "line_start": 10, "line_end": 20,
+             "source_chunk": "x = 1\n" * 11, "source_sha256": "x"}
+    payload = {"results": [{
+        "check_id": "r", "path": "a.py", "start": {"line": 99},
+        "extra": {"metadata": {"category": "xss"}, "lines": "x"},
+    }]}
+    rows = run_baseline.convert_semgrep_json(payload, [chunk])
+    assert rows[0]["parsed"]["findings"] == []
+
+
+def test_baseline_rows_are_benchmark_compatible(tmp_path):
+    """输出必须与 run_audit.py 同构：少一个字段就会让 benchmark 静默降级。"""
+    slices = _demo_slices(tmp_path)
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    chunks = [json.loads(line) for line in slices.read_text(encoding="utf-8").splitlines() if line]
+    rows = run_baseline.run_regex(chunks, rules)
+    for row in rows:
+        assert row["success"] is True
+        assert row["chunk_meta"]["file"]
+        assert row["parsed"]["findings"] is not None
+        assert row["audit_context"]["provider"] == "baseline-regex"
+        for finding in row["parsed"]["findings"]:
+            assert finding["snippet_verified"] is True
+            assert finding["snippet_line"], finding

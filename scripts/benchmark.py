@@ -48,6 +48,11 @@ from pathlib import Path
 import click
 import requests
 
+try:  # 作为包使用（pip install -e . / python -m scripts.x）
+    from ._console import force_console_safe
+except ImportError:  # 直接 python scripts/x.py
+    from _console import force_console_safe
+
 
 # ============================================================================
 # 真值清单：demo_target 里故意埋的可疑点（带行号、标准类别、描述）
@@ -553,14 +558,43 @@ def wilson_interval(successes: int, total: int, z: float = 1.96) -> list[float]:
 
 
 def _bootstrap_interval(flags: list[int], n_boot: int, rng: random.Random) -> list[float] | None:
-    """对 0/1 序列做百分位 bootstrap，返回 [2.5%, 97.5%]。"""
+    """对 0/1 序列做百分位 bootstrap，返回 [2.5%, 97.5%]。
+
+    全 0 / 全 1 序列的 bootstrap 分布是退化的（每次都抽到同一个值），会给出
+    [1.0, 1.0] 这种"零宽度区间"，比 Wilson 还自信。这种情形直接退回 Wilson，
+    避免把"4/4 全中居然有 100% 把握"的错觉写进报告。
+    """
     if not flags or n_boot <= 0:
         return None
     n = len(flags)
+    if len(set(flags)) <= 1:
+        return wilson_interval(sum(flags), n)
     samples = []
     for _ in range(n_boot):
         k = sum(flags[rng.randrange(n)] for _ in range(n))
         samples.append(k / n)
+    samples.sort()
+    lo = samples[int(0.025 * n_boot)]
+    hi = samples[min(n_boot - 1, int(0.975 * n_boot))]
+    return [round(lo, 4), round(hi, 4)]
+
+
+def _bootstrap_f1(truth_flags: list[int], precision_flags: list[int],
+                  n_boot: int, rng: random.Random) -> list[float] | None:
+    """F1 的 bootstrap 区间：分别重采样召回与精确率，再逐次合成 F1。
+
+    F1 是 R 与 P 的非线性组合，不能由两者的区间推出区间，必须逐次重算。
+    """
+    if not truth_flags or not precision_flags or n_boot <= 0:
+        return None
+    if len(set(truth_flags)) <= 1 and len(set(precision_flags)) <= 1:
+        return None
+    nt, nf = len(truth_flags), len(precision_flags)
+    samples = []
+    for _ in range(n_boot):
+        r = sum(truth_flags[rng.randrange(nt)] for _ in range(nt)) / nt
+        p = sum(precision_flags[rng.randrange(nf)] for _ in range(nf)) / nf
+        samples.append(2 * p * r / (p + r) if p + r else 0.0)
     samples.sort()
     lo = samples[int(0.025 * n_boot)]
     hi = samples[min(n_boot - 1, int(0.975 * n_boot))]
@@ -731,6 +765,35 @@ def evaluate(results_path: str,
     precision = tp / precision_denom if precision_denom else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
 
+    # ---- 真值可审性：把"没送审"和"审了没找到"分开 ----
+    # 预筛跳过、切片边界没覆盖到的真值，其 FN 不是模型漏报，而是流程从未给过机会。
+    # 不算这一层，Recall 会把两者混为一谈，也无法解释"为什么某类召回是 0"。
+    chunk_cover: dict[str, list[tuple[int, int, bool]]] = {}
+    for r in results:
+        meta = r.get("chunk_meta") or {}
+        key = normalize_file_path(str(meta.get("file") or ""))
+        chunk_cover.setdefault(key, []).append((
+            int(meta.get("line_start") or 0), int(meta.get("line_end") or 0),
+            bool(r.get("prescreened")),
+        ))
+
+    def _coverage_state(t: dict) -> str:
+        line = int(t.get("line") or 0)
+        if not line:
+            return "unknown"  # anchor-only 真值无法用行号判定覆盖
+        covering = [c for c in chunk_cover.get(t["file"], []) if c[0] <= line <= c[1]]
+        if not covering:
+            return "no_chunk"
+        return "prescreened" if all(c[2] for c in covering) else "audited"
+
+    coverage = {i: _coverage_state(truth[i]) for i in vuln_idx}
+    audited_idx = [i for i in vuln_idx if coverage[i] in ("audited", "unknown")]
+    prescreened_only_idx = [i for i in vuln_idx if coverage[i] == "prescreened"]
+    no_chunk_idx = [i for i in vuln_idx if coverage[i] == "no_chunk"]
+    audited_hits = sum(1 for i in audited_idx if truth_hit[i])
+    recall_ceiling = len(audited_idx) / len(vuln_idx) if vuln_idx else 0.0
+    recall_at_audited = audited_hits / len(audited_idx) if audited_idx else 0.0
+
     # 漏报/误报明细
     misses = [truth[i] for i in vuln_idx if not truth_hit[i]]
     false_positives = [
@@ -830,17 +893,28 @@ def evaluate(results_path: str,
     recall_ci = wilson_interval(tp, len(vuln_idx))
     precision_ci = wilson_interval(tp, precision_denom)
 
+    # 隔离标记（snippet 未通过源码校验）默认不进 TP/FP 口径，这会让"越爱编的模型
+    # 精确率越高"。单列一个 fabrication_rate 和一个"把隔离也算误报"的敏感性精确率，
+    # 让读者自己判断这个模型到底是在检测还是在编造。
+    quarantine_denom = len(findings) + quarantined_excluded
+    fabrication_rate = (quarantined_excluded / quarantine_denom) if quarantine_denom else 0.0
+    precision_with_quarantine = (
+        tp / (precision_denom + quarantined_excluded) if (precision_denom + quarantined_excluded) else 0.0
+    )
+
     bootstrap_result = None
     if bootstrap and bootstrap > 0:
         rng = random.Random(seed)
+        truth_flags = [1 if truth_hit[i] else 0 for i in vuln_idx]
         precision_flags = [
             1 if ai_tp[i] else 0
             for i in range(len(findings))
         ]
         bootstrap_result = {
             "n": int(bootstrap),
-            "recall": _bootstrap_interval([1 if truth_hit[i] else 0 for i in vuln_idx], bootstrap, rng),
+            "recall": _bootstrap_interval(truth_flags, bootstrap, rng),
             "precision": _bootstrap_interval(precision_flags, bootstrap, rng),
+            "f1": _bootstrap_f1(truth_flags, precision_flags, bootstrap, rng),
         }
 
     return {
@@ -855,6 +929,8 @@ def evaluate(results_path: str,
         "parse_success_rate": parse_success_rate,
         "ai_findings_count": len(findings),
         "quarantined_excluded": quarantined_excluded,
+        "fabrication_rate": fabrication_rate,
+        "precision_with_quarantine": precision_with_quarantine,
         "ground_truth_count": len(truth),
         "vuln_truth_count": len(vuln_idx),
         "negative_truth_count": len(silent_idx),
@@ -864,6 +940,16 @@ def evaluate(results_path: str,
         "recall": recall,
         "precision": precision,
         "f1": f1,
+        "truth_audited": len(audited_idx),
+        "truth_prescreened_only": len(prescreened_only_idx),
+        "truth_no_chunk": len(no_chunk_idx),
+        "recall_ceiling": recall_ceiling,
+        "recall_at_audited": recall_at_audited,
+        "unaudited_truths": [
+            {"file": truth[i]["file"], "line": truth[i]["line"],
+             "category": truth[i]["category"], "state": coverage[i]}
+            for i in vuln_idx if coverage[i] in ("prescreened", "no_chunk")
+        ],
         "recall_ci": recall_ci,
         "precision_ci": precision_ci,
         "bootstrap": bootstrap_result,
@@ -956,13 +1042,122 @@ def print_truth_only(ground_truth: list[dict] | None = None):
         )
 
 
-def print_report(metrics: dict, results_path: str):
+def mcnemar_exact(only_a: int, only_b: int) -> float:
+    """McNemar 精确检验（双侧）p 值。
+
+    比较两个系统在**同一批真值**上的逐条命中差异：只看不一致的配对
+    （只有 A 命中 / 只有 B 命中），零假设是二者各占一半。样本小时用精确
+    二项分布，不要用卡方近似。
+    """
+    n = only_a + only_b
+    if n == 0:
+        return 1.0
+    k = min(only_a, only_b)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) / (2 ** n)
+    return min(1.0, 2 * tail)
+
+
+def compare_runs(results_a: str, results_b: str, truth: list[dict],
+                 match_policy: str = "v2") -> dict:
+    """成对比较两份结果文件：逐真值命中差异 + McNemar p 值。"""
+    # 传入的真值可能还是"裸"格式（只有 file/line/category），先规范化，避免 expected 缺失
+    truth = [normalize_truth_item(dict(t), i) for i, t in enumerate(truth, 1)]
+    metrics_a = evaluate(results_a, truth, match_policy=match_policy)
+    metrics_b = evaluate(results_b, truth, match_policy=match_policy)
+    vuln_indices = [i for i, t in enumerate(truth) if t["expected"] == "vuln"]
+    both = only_a = only_b = neither = 0
+    for i in vuln_indices:
+        hit_a = bool(metrics_a["truth_hit"][i])
+        hit_b = bool(metrics_b["truth_hit"][i])
+        if hit_a and hit_b:
+            both += 1
+        elif hit_a:
+            only_a += 1
+        elif hit_b:
+            only_b += 1
+        else:
+            neither += 1
+    return {
+        "truth_total": len(vuln_indices),
+        "both_hit": both,
+        "only_a": only_a,
+        "only_b": only_b,
+        "neither": neither,
+        "mcnemar_p": round(mcnemar_exact(only_a, only_b), 4),
+        "a": {"tp": metrics_a["tp"], "fp": metrics_a["fp"], "fn": metrics_a["fn"],
+              "recall": metrics_a["recall"], "precision": metrics_a["precision"],
+              "f1": metrics_a["f1"]},
+        "b": {"tp": metrics_b["tp"], "fp": metrics_b["fp"], "fn": metrics_b["fn"],
+              "recall": metrics_b["recall"], "precision": metrics_b["precision"],
+              "f1": metrics_b["f1"]},
+    }
+
+
+def print_comparison(comparison: dict, path_a: str, path_b: str) -> None:
+    a, b = comparison["a"], comparison["b"]
+    click.echo("\n## 10. 成对比较（同一批真值）")
+    click.echo(f"  A：{path_a}")
+    click.echo(f"  B：{path_b}")
+    click.echo(f"  {'':<10}{'TP':>5}{'FP':>5}{'FN':>5}{'Recall':>9}{'Precision':>11}{'F1':>8}")
+    click.echo(f"  {'A':<10}{a['tp']:>5}{a['fp']:>5}{a['fn']:>5}"
+               f"{a['recall'] * 100:>8.1f}%{a['precision'] * 100:>10.1f}%{a['f1'] * 100:>7.1f}%")
+    click.echo(f"  {'B':<10}{b['tp']:>5}{b['fp']:>5}{b['fn']:>5}"
+               f"{b['recall'] * 100:>8.1f}%{b['precision'] * 100:>10.1f}%{b['f1'] * 100:>7.1f}%")
+    click.echo(f"  逐条配对：都命中 {comparison['both_hit']} / 仅A {comparison['only_a']} / "
+               f"仅B {comparison['only_b']} / 都不中 {comparison['neither']}"
+               f"（漏洞真值 {comparison['truth_total']} 条）")
+    p = comparison["mcnemar_p"]
+    verdict = "差异显著（p<0.05）" if p < 0.05 else "差异不显著，不能宣称谁更好"
+    click.echo(f"  McNemar 精确检验：p={p} —— {verdict}")
+
+
+def read_audit_context(results_path: str) -> dict | None:
+    """读取审计行里的 provider/model/prompt 指纹，用于报告头标注"测的是谁"。
+
+    没有这一步时，一份 mock 结果的报告和一份 13B 真实 LLM 的报告长得一模一样，
+    很容易被当成"模型成绩"引用。
+    """
+    try:
+        with open(results_path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    ctx = json.loads(line).get("audit_context")
+                except json.JSONDecodeError:
+                    continue
+                if ctx:
+                    return ctx
+    except OSError:
+        return None
+    return None
+
+
+def print_report(metrics: dict, results_path: str, audit_context: dict | None = None):
+    ctx = audit_context or {}
+    provider = ctx.get("provider") or "unknown"
+    model = ctx.get("model") or "-"
+    prompt = ctx.get("prompt") or "-"
+    prompt_sha = (ctx.get("prompt_sha256") or "")[:12] or "-"
+
     click.echo("=" * 70)
     click.echo(f" 质量度量基线报告")
     click.echo(f" 结果文件：{results_path}")
+    click.echo(f" 被测系统：provider={provider} · model={model} · prompt={prompt}"
+               f" (sha {prompt_sha})")
+    numeric = {k: v for k, v in ctx.items()
+               if k in ("temperature", "num_ctx", "num_predict", "max_tokens")}
+    if numeric:
+        click.echo(" 生成参数：" + " · ".join(f"{k}={v}" for k, v in numeric.items()))
     click.echo(f" 匹配口径：{metrics['match_policy']}   真值版本：{metrics['truth_version']}"
                f"   切分：{metrics.get('split') or 'all'}")
     click.echo("=" * 70)
+    if provider == "mock":
+        click.echo("\n[!] 本次结果来自 mock provider（本地正则启发式，不是 LLM）。")
+        click.echo("    这些数字只反映规则覆盖率与流水线正确性，不能当成模型检测能力。")
+    click.echo("\n[提示] 内置真值全部来自 demo_target 且 split=dev，与 prompt 调优同源、"
+               "无 holdout；\n       指标只用于同集回归对比，不代表通用准确率。")
 
     click.echo("\n## 1. 解析成功率")
     click.echo(f"  总切片：{metrics['total_chunks']}")
@@ -990,15 +1185,31 @@ def print_report(metrics: dict, results_path: str):
     click.echo(f"  AI 标记总数：{metrics['ai_findings_count']}")
     if metrics.get("quarantined_excluded"):
         click.echo(f"  已排除隔离标记：{metrics['quarantined_excluded']}（snippet 未通过源码校验）")
+        click.echo(f"  编造率 fabrication_rate：{metrics.get('fabrication_rate', 0) * 100:.1f}%"
+                   f"（隔离 / (隔离 + 计入指标)）")
     click.echo(f"  真阳性 TP（命中真值）：{metrics['tp']}")
     click.echo(f"  假阴性 FN（漏报）：{metrics['fn']}")
     click.echo(f"  假阳性 FP（误报）：{metrics['fp']}")
+    click.echo(f"  真值可审性：送审 {metrics['truth_audited']} 条 / "
+               f"仅预筛跳过 {metrics['truth_prescreened_only']} 条 / "
+               f"切片未覆盖 {metrics['truth_no_chunk']} 条")
+    click.echo(f"  Recall ceiling（切片+预筛允许的召回上限）：{metrics['recall_ceiling'] * 100:.1f}%"
+               f"    Recall@audited（只算真被审过的真值）：{metrics['recall_at_audited'] * 100:.1f}%")
+    if metrics["truth_prescreened_only"] or metrics["truth_no_chunk"]:
+        click.echo("  提示：后两类的 FN 不是模型漏报，而是流程没给模型机会——"
+                   "先修预筛规则/切片边界，再谈模型强弱。")
     click.echo(f"  召回率 Recall：{metrics['recall'] * 100:.1f}%  (TP / 漏洞真值数)"
                f"  95% CI {_fmt_ci(metrics.get('recall_ci'))}")
     click.echo(f"  精确率 Precision：{metrics['precision'] * 100:.1f}%  (TP / (TP+FP))"
                f"  95% CI {_fmt_ci(metrics.get('precision_ci'))}")
-    click.echo(f"  F1：{metrics['f1'] * 100:.1f}%")
     boot = metrics.get("bootstrap")
+    f1_ci = (boot or {}).get("f1")
+    click.echo(f"  F1：{metrics['f1'] * 100:.1f}%"
+               + (f"  95% CI {_fmt_ci(f1_ci)}（bootstrap n={boot['n']}）" if f1_ci else
+                  "  （F1 无解析区间；加 --bootstrap 200 可得）"))
+    if metrics.get("quarantined_excluded"):
+        click.echo(f"  敏感性：把隔离标记也算误报时 Precision={metrics.get('precision_with_quarantine', 0) * 100:.1f}%"
+                   f"（越低说明输出里编造成分越多；隔离默认不进 TP/FP 口径）")
     if boot:
         click.echo(f"  Bootstrap（n={boot['n']}）：Recall {_fmt_ci(boot['recall'])}"
                    f"  Precision {_fmt_ci(boot['precision'])}")
@@ -1109,10 +1320,13 @@ def print_report(metrics: dict, results_path: str):
               help="外部真值 JSON/YAML：数组或 {ground_truth: [...]}，字段 file/line/category/desc（v2 可选字段见文档）")
 @click.option("--truth-only", is_flag=True, default=False,
               help="只打印真值清单，不打分")
+@click.option("--compare-with", default=None, type=click.Path(exists=True, dir_okay=False),
+              help="与另一份结果文件做逐真值配对比较（McNemar 精确检验），用于判断差异是否显著")
 def main(results: str, match_policy: str, split: str | None, json_out: str | None,
          bootstrap: int, group_adjacent: bool, measure_speed: bool, host: str, model: str,
-         ground_truth: str | None, truth_only: bool):
+         ground_truth: str | None, truth_only: bool, compare_with: str | None):
     """对 AI 协查结果做质量度量基线。"""
+    force_console_safe()
     try:
         truth = load_ground_truth(ground_truth)
     except (ValueError, json.JSONDecodeError) as e:
@@ -1133,7 +1347,19 @@ def main(results: str, match_policy: str, split: str | None, json_out: str | Non
         bootstrap=bootstrap,
         split=split,
     )
-    print_report(metrics, results)
+    audit_context = read_audit_context(results)
+    if audit_context:
+        metrics["audit_context"] = audit_context
+    print_report(metrics, results, audit_context)
+
+    if compare_with:
+        try:
+            comparison = compare_runs(results, compare_with, truth, match_policy)
+        except (ValueError, OSError) as exc:
+            raise click.ClickException(f"成对比较失败：{exc}") from exc
+        print_comparison(comparison, results, compare_with)
+        if json_out:
+            metrics["paired_comparison"] = comparison
 
     if json_out:
         Path(json_out).write_text(

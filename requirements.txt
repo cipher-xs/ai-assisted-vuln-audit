@@ -10,11 +10,13 @@ click==8.4.2                 # CLI 入口
 # ========== 可视化平台（webapp/） ==========
 fastapi==0.162.0
 uvicorn==0.54.0
+python-multipart==0.0.33    # /api/upload 的 multipart 解析；缺它 FastAPI 直接启动失败
 
 # ========== 可选（仅使用 Ollama 本地模型时） ==========
 # ollama>=0.1.0             # Ollama Python 官方客户端（如需替代 requests）
 
 # ========== 开发/测试（可选） ==========
 pytest==9.2.0
+coverage>=7.4               # CI 覆盖率门禁（pyproject 里配置 threshold）
 httpx==0.28.1               # 集成测试里 mock 后端用 FastAPI TestClient 需要
 # lint 不在默认依赖内；如需 ruff，请自行安装并固定版本，不纳入 CI

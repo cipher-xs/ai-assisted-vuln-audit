@@ -29,6 +29,11 @@ import click
 import requests
 from tqdm import tqdm
 
+try:  # 作为包使用（pip install -e . / python -m scripts.x）
+    from ._console import force_console_safe
+except ImportError:  # 直接 python scripts/x.py
+    from _console import force_console_safe
+
 
 # ---------- Mock 启发式匹配规则（仅用于演示，非真实 LLM 输出） ----------
 MOCK_RULES: list[tuple[str, str, str, str]] = [
@@ -546,16 +551,25 @@ def extract_json(text: str) -> tuple[dict | None, bool]:
     Returns:
         (parsed_dict, was_salvaged) —— was_salvaged=True 表示走了降级抢救路径
     """
+    # 模型完全可能只输出一个数字/数组（例如 "42"、"[]"），json.loads 会成功但类型不对；
+    # 上游按 dict 用，非 dict 一律视为"没解析出结构"，继续往下走抢救路径。
+    def _as_dict(value: object) -> dict | None:
+        return value if isinstance(value, dict) else None
+
     # 先尝试直接解析
     try:
-        return json.loads(text, strict=False), False
+        parsed = _as_dict(json.loads(text, strict=False))
+        if parsed is not None:
+            return parsed, False
     except json.JSONDecodeError:
         pass
     # 再尝试找 ```json ... ``` 包裹的
     m = re.search(r"```json\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
     if m:
         try:
-            return json.loads(m.group(1).strip(), strict=False), False
+            parsed = _as_dict(json.loads(m.group(1).strip(), strict=False))
+            if parsed is not None:
+                return parsed, False
         except json.JSONDecodeError:
             pass
     # 截取第一个 { 到最后一个 } 并尝试修复
@@ -564,11 +578,15 @@ def extract_json(text: str) -> tuple[dict | None, bool]:
     if first != -1 and last != -1 and last > first:
         candidate = text[first:last + 1]
         try:
-            return json.loads(candidate, strict=False), False
+            parsed = _as_dict(json.loads(candidate, strict=False))
+            if parsed is not None:
+                return parsed, False
         except json.JSONDecodeError:
             pass
         try:
-            return json.loads(_repair_json(candidate), strict=False), False
+            parsed = _as_dict(json.loads(_repair_json(candidate), strict=False))
+            if parsed is not None:
+                return parsed, False
         except json.JSONDecodeError:
             pass
 
@@ -932,6 +950,34 @@ def annotate_snippet_verification(parsed: dict, source: str,
     return stats
 
 
+def build_user_message(user_template: str, chunk: dict) -> str:
+    """填充 User Prompt 模板，并按源码内容选择不会闭合的代码围栏。
+
+    源码是**不可信输入**：里面出现一行 ``` 就能提前闭合围栏，把后续内容抬成
+    "指令"（prompt injection）。CommonMark 的解法是让围栏比源码里最长的反引号串
+    更长，所以这里动态取围栏长度；模板用 {{src_fence}} 占位。
+    """
+    source = chunk["source_chunk"]
+    fence = _fence_for(source)
+    user_message = user_template.replace("{{src_fence}}", fence)
+    user_message = user_message.replace("{{file_path}}", chunk["file"])
+    user_message = user_message.replace("{{line_start}}", str(chunk["line_start"]))
+    user_message = user_message.replace("{{line_end}}", str(chunk["line_end"]))
+    user_message = user_message.replace("{{module_hint}}", chunk.get("module_hint") or "None")
+    user_message = user_message.replace("{{symbol_name}}", chunk.get("symbol") or "None")
+    user_message = user_message.replace("{{lang}}", chunk.get("lang", "unknown"))
+    user_message = user_message.replace("{{source_chunk}}", source)
+    return user_message
+
+
+def _fence_for(source: str) -> str:
+    """返回比源码中最长反引号串更长的围栏（至少 3 个反引号）。"""
+    longest = 0
+    for run in re.findall(r"`+", source or ""):
+        longest = max(longest, len(run))
+    return "`" * max(3, longest + 1)
+
+
 # ---------- 主流程 ----------
 def process_one_chunk(
     chunk: dict,
@@ -945,14 +991,8 @@ def process_one_chunk(
 ) -> dict:
     """处理单个切片，返回带审计结果的 dict。"""
 
-    # 填充 User Prompt 占位符
-    user_message = user_template.replace("{{file_path}}", chunk["file"])
-    user_message = user_message.replace("{{line_start}}", str(chunk["line_start"]))
-    user_message = user_message.replace("{{line_end}}", str(chunk["line_end"]))
-    user_message = user_message.replace("{{module_hint}}", chunk.get("module_hint") or "None")
-    user_message = user_message.replace("{{symbol_name}}", chunk.get("symbol") or "None")
-    user_message = user_message.replace("{{lang}}", chunk.get("lang", "unknown"))
-    user_message = user_message.replace("{{source_chunk}}", chunk["source_chunk"])
+    # 填充 User Prompt 占位符（围栏长度按源码自适应，防注入）
+    user_message = build_user_message(user_template, chunk)
 
     # 重试策略：区分可恢复错误 vs 模型能力边界
     # - 网络/超时/429：值得重试（Ollama 本地偶发丢连接、并发限流）
@@ -1048,7 +1088,7 @@ def process_one_chunk(
 @click.option("--provider", type=click.Choice(["ollama", "claude", "deepseek", "mock"]), default=None,
               help="覆盖配置里的 provider（mock=本地启发式，无 LLM 后端）")
 @click.option("--prompt", default="code_audit_v5f", show_default=True,
-              help="使用哪个提示词模板（prompts/ 下的文件名，不带 .md）。v5f 是英文压缩版，强化 weak_transport，约 1560 token，能完整塞进 5120 num_ctx")
+              help="使用哪个提示词模板（prompts/ 下的文件名，不带 .md）。v5f 是英文压缩版，强化 weak_transport，约 1640 token，能完整塞进 5120 num_ctx")
 @click.option("--output", "-o", required=True, type=click.Path(),
               help="审计结果 JSONL 输出路径")
 @click.option("--overwrite", is_flag=True, default=False,
@@ -1058,6 +1098,8 @@ def process_one_chunk(
 def main(slices: str, config: str | None, provider: str | None, prompt: str,
          output: str, overwrite: bool, prescreen_rules: str | None):
     """把切片批量喂给 AI，输出审计结果 JSONL。"""
+
+    force_console_safe()
 
     # ---------- 预筛规则（允许 CLI / config 覆盖默认路径） ----------
     # 不传 --prescreen-rules 时用默认 prompts/prescreen_rules.yaml
@@ -1186,6 +1228,12 @@ def main(slices: str, config: str | None, provider: str | None, prompt: str,
     if not system_prompt or not user_template:
         click.echo("[ERROR] 提示词模板解析失败", err=True)
         sys.exit(1)
+    if "{{src_fence}}" not in user_template:
+        click.echo(
+            "[WARN] 该 prompt 未使用 {{src_fence}}：源码里出现 ``` 时可能提前闭合代码围栏，"
+            "从而被源码内的文本注入。建议在模板的源码块两侧改用 {{src_fence}}。",
+            err=True,
+        )
 
     # ---------- 读切片 ----------
     chunk_list = []

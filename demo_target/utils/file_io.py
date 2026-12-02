@@ -1,6 +1,6 @@
 """
-utils/file_io.py —— 故意带可疑点的 demo 文件
-（仅供演示 AI 协查工作流，请勿在真实项目中复制此代码）
+utils/file_io.py —— 配置文件与用户文件的读写
+（虚构系统的示例代码，不对应任何真实业务）
 """
 
 import os
@@ -8,7 +8,7 @@ import os
 
 def read_config(filename: str) -> str:
     """读取配置文件内容。"""
-    # ⚠️ 故意未清洗路径直接 open（mock 规则会命中）
+# 读取配置
     path = "/etc/app/config/" + filename
     with open(path, "r") as f:
         return f.read()
@@ -16,7 +16,7 @@ def read_config(filename: str) -> str:
 
 def read_user_file(user_path: str) -> bytes:
     """读取用户上传的文件。"""
-    # ⚠️ 用户可控路径直接 open
+# 读取上传文件
     path = "./uploads/" + user_path
     with open(path, "rb") as f:
         return f.read()

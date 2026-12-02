@@ -97,6 +97,32 @@ _ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff"), None)
 _MAX_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024        # 单文件 20MB
 _MAX_UPLOAD_TOTAL_BYTES = 50 * 1024 * 1024   # 单次上传累计 50MB
+
+# `/source` 允许回读的文件类型：与切片器的后端语言白名单一致，外加常见文本配置。
+# 没有这层白名单时，任何"被允许当 target 的目录"下的私钥/凭据都能被打开展示。
+_SOURCE_READ_EXTS = {
+    ".py", ".go", ".java", ".kt", ".scala", ".rb", ".php", ".cs", ".c", ".h",
+    ".cpp", ".hpp", ".rs", ".js", ".ts", ".jsx", ".tsx", ".vue", ".svelte",
+    ".sql", ".xml", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".md",
+}
+
+# 扫描 target 白名单：默认只允许内置样例与上传目录。
+# 要扫自己的仓库，显式设置 AUDIT_ALLOWED_TARGETS（os.pathsep 分隔，例如 D:\work\repo）。
+# 默认拒绝是刻意的：`/api/scans` 决定后续 `/source` 能读哪棵目录树，
+# 允许任意目录 = 允许两请求读任意本地文件。
+def _allowed_target_roots() -> list[Path]:
+    roots = [ROOT / "demo_target", UPLOADS_DIR]
+    extra = os.environ.get("AUDIT_ALLOWED_TARGETS", "")
+    for item in extra.split(os.pathsep):
+        if item.strip():
+            roots.append(Path(item.strip()).expanduser())
+    resolved = []
+    for root in roots:
+        try:
+            resolved.append(root.resolve())
+        except OSError:
+            continue
+    return resolved
 _ALLOWED_EXTS = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".rb", ".php",
     ".c", ".h", ".cpp", ".hpp", ".cs", ".kt", ".swift", ".scala",
@@ -168,7 +194,11 @@ def _manifest(run_dir: Path) -> dict[str, Any]:
 
 
 def _summary(run_dir: Path) -> dict[str, Any]:
-    return _read_json(run_dir / "findings_summary.json") or {}
+    summary = _read_json(run_dir / "findings_summary.json") or {}
+    if summary:
+        # 入口处统一相对化：finding 指纹、"按文件"统计、源码定位都依赖相对路径
+        _relativize_summary(summary, _run_target_root(run_dir))
+    return summary
 
 
 _DISK_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s，。；]+|/(?:[\w.\-]+/)+[\w.\-]+")
@@ -281,6 +311,9 @@ def _canonical_file(path: Any) -> str:
     """相对路径规范化：统一分隔符、去 ./ 前缀；绝对路径/穿越一律返回空串。
 
     复核记录只允许相对路径，避免落盘本地目录结构。
+    注意：绝对路径必须在上游（`_relativize_file`）先转成相对路径，否则这里会
+    退化成空串——历史 bug 是 21 条 finding 的 file 维度全被清空，导致跨文件同名
+    片段共用同一个复核 ID。
     """
     p = str(path or "").replace("\\", "/").strip()
     p = re.sub(r"^\./+", "", p)
@@ -289,6 +322,61 @@ def _canonical_file(path: Any) -> str:
     if ".." in p.split("/"):
         return ""
     return p
+
+
+def _run_target_root(run_dir: Path) -> Path | None:
+    """run 的源码根目录；缺失/非法时返回 None。"""
+    target = (_manifest(run_dir) or {}).get("target")
+    if not target:
+        return None
+    try:
+        root = Path(str(target)).resolve()
+    except (OSError, ValueError):
+        return None
+    return root if root.is_dir() else None
+
+
+def _relativize_file(path: Any, root: Path | None) -> Any:
+    """把切片里的绝对路径转成相对 target 的路径。
+
+    run_all 总是传绝对 target，slice_source 就原样把绝对路径写进 slices.jsonl，
+    于是 finding 的 file 全是 `D:/...`：`_canonical_file` 会把它清空，
+    复核指纹丢掉文件维度（跨文件相同片段串味、"按文件"统计退化成一个桶）。
+    在读取 summary 的入口统一相对化，下游全部用相对路径。
+    """
+    if root is None:
+        return path
+    text = str(path or "").replace("\\", "/")
+    if not text:
+        return path
+    try:
+        candidate = Path(text)
+        if not candidate.is_absolute():
+            return path
+        return candidate.resolve().relative_to(root).as_posix()
+    except (ValueError, OSError):
+        return path
+
+
+def _relativize_summary(summary: dict[str, Any], root: Path | None) -> None:
+    """就地相对化 summary 里所有 finding 的文件路径（含 _chunk_meta）。"""
+    if root is None or not isinstance(summary, dict):
+        return
+    groups = (
+        summary.get("findings_by_category") or {},
+        {"quarantined": summary.get("quarantined_findings") or []},
+        {"example_copy": summary.get("example_copy_findings") or []},
+    )
+    for by_cat in groups:
+        for findings in by_cat.values():
+            for finding in findings or []:
+                if not isinstance(finding, dict):
+                    continue
+                if finding.get("file"):
+                    finding["file"] = _relativize_file(finding["file"], root)
+                meta = finding.get("_chunk_meta")
+                if isinstance(meta, dict) and meta.get("file"):
+                    meta["file"] = _relativize_file(meta["file"], root)
 
 
 def _canonical_snippet(text: Any) -> str:
@@ -470,8 +558,17 @@ def _load_reviews_doc(run_dir: Path,
 
     if summary is None:
         summary = _summary(run_dir)
-    # v1 的 16hex 指纹按旧公式重算后才能与新指纹对上
-    legacy_map = {_legacy_finding_id(f): _finding_id(f) for f in _iter_findings(summary)}
+    # v1 的指纹是按"原始 file 字段"算的，而 summary 在入口已经被相对化。
+    # 所以用磁盘原文再算一遍 legacy 指纹，再按下标与当前 finding 配对，
+    # 保证老 reviews.json 里的绝对路径键能迁移到新的相对路径键上。
+    raw_summary = _read_json(run_dir / "findings_summary.json") or summary
+    current_findings = _iter_findings(summary)
+    legacy_map: dict[str, str] = {}
+    for raw, cur in zip(_iter_findings(raw_summary), current_findings):
+        legacy_map[_legacy_finding_id(raw)] = _finding_id(cur)
+    # 兜底：历史 summary 已是相对路径时，两种口径重合
+    for cur in current_findings:
+        legacy_map.setdefault(_legacy_finding_id(cur), _finding_id(cur))
     fallback_at = data.get("updated_at") or datetime.now().isoformat(timespec="seconds")
     migrated: dict[str, Any] = {}
     for legacy_id, record in (data.get("reviews") or {}).items():
@@ -643,17 +740,28 @@ def _sanitize_filename(raw: str) -> str:
 
 
 async def _read_uploaded(uf: UploadFile) -> tuple[str, bytes]:
-    """安全读取一个上传文件：大小限制 + 扩展名白名单。"""
+    """安全读取一个上传文件：分块累计 + 大小限制 + 扩展名白名单。
+
+    不能 `await uf.read()` 读完整再比较长度：那样一个伪造 filename 的超大 multipart
+    会先把整个 body 读进内存，20MB 限制在 OOM 之后才生效。
+    """
     name = _sanitize_filename(uf.filename or "unnamed")
     ext = Path(name).suffix.lower()
     if ext not in _ALLOWED_EXTS:
         raise HTTPException(status_code=400, detail=f"不支持的文件类型：{ext or '(无扩展名)'}，仅接受源码文件")
-    chunk = await uf.read()
-    if len(chunk) == 0:
+    pieces: list[bytes] = []
+    total = 0
+    while True:
+        piece = await uf.read(1 << 20)
+        if not piece:
+            break
+        total += len(piece)
+        if total > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"{name} 超过单文件 20MB 上限")
+        pieces.append(piece)
+    if total == 0:
         raise HTTPException(status_code=400, detail="空文件")
-    if len(chunk) > _MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail=f"{name} 超过单文件 20MB 上限")
-    return name, chunk
+    return name, b"".join(pieces)
 
 
 @app.post("/api/upload")
@@ -889,8 +997,23 @@ def read_source(
     if not target:
         raise HTTPException(status_code=403, detail="该 run 缺少 target，禁止读取源码")
     root = Path(target).resolve()
-    candidate = Path(path)
-    full = candidate if candidate.is_absolute() else root / candidate
+
+    # 先做纯字符串层面的形状校验，再碰文件系统。
+    # 顺序很关键：对绝对路径直接 resolve(strict=True) 会真的去打开目标——
+    # Windows 上 `\\attacker\share\x.py` 会发起 SMB 连接并触发 NTLM 认证，
+    # 校验放在 resolve 之后就等于"先泄漏再拒绝"。这里只允许 target 下的相对路径。
+    path_text = str(path or "").strip()
+    if not path_text:
+        raise HTTPException(status_code=400, detail="path 不能为空")
+    if path_text.startswith(("\\\\", "\\", "/")) or re.match(r"^[A-Za-z]:", path_text):
+        raise HTTPException(status_code=403, detail="只允许 target 内的相对路径")
+    candidate = Path(path_text)
+    if candidate.is_absolute():
+        raise HTTPException(status_code=403, detail="只允许 target 内的相对路径")
+    if ".." in candidate.parts:
+        raise HTTPException(status_code=403, detail="路径越界，拒绝访问")
+
+    full = root / candidate
     try:
         resolved = full.resolve(strict=True)
     except (OSError, RuntimeError) as e:
@@ -903,6 +1026,9 @@ def read_source(
         raise HTTPException(status_code=404, detail="源码文件不存在")
     if resolved.stat().st_size > _MAX_SOURCE_BYTES:
         raise HTTPException(status_code=413, detail="文件过大，拒绝读取")
+    if resolved.suffix.lower() not in _SOURCE_READ_EXTS:
+        # 只允许回读源码/配置文本：target 可以作为扫描根，但不能变成通用文件浏览器
+        raise HTTPException(status_code=400, detail="该文件类型不作为源码展示")
 
     lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
     focus = max(1, min(line or 1, max(len(lines), 1)))
@@ -1296,6 +1422,18 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
     target = Path(body.target).expanduser()
     if not target.is_dir():
         raise HTTPException(status_code=400, detail="target 目录不存在或不可访问")
+    try:
+        resolved_target = target.resolve()
+    except OSError as e:
+        raise HTTPException(status_code=400, detail="target 无法解析") from e
+    allowed_roots = _allowed_target_roots()
+    if not any(resolved_target == root or root in resolved_target.parents
+               for root in allowed_roots):
+        raise HTTPException(
+            status_code=400,
+            detail="target 不在允许扫描的目录内。默认只允许 demo_target 与上传目录；"
+                   "要扫描其他目录请设置环境变量 AUDIT_ALLOWED_TARGETS（os.pathsep 分隔）",
+        )
     if body.provider not in _PROVIDERS:
         raise HTTPException(status_code=400, detail=f"provider 必须是 {_PROVIDERS}")
     if not _NAME_RE.match(body.prompt) or not (PROMPTS_DIR / f"{body.prompt}.md").exists():
@@ -1340,7 +1478,11 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
             cmd.append("--skip-benchmark")
 
         log_file = open(run_dir / "web_scan.log", "w", encoding="utf-8")
-        popen_kwargs: dict[str, Any] = {}
+        popen_kwargs: dict[str, Any] = {
+            # 子进程固定 UTF-8：中文 Windows 下 run_all/benchmark 的 emoji 输出
+            # 会以 cp936 编码写日志，重定向时抛 UnicodeEncodeError，扫描直接失败。
+            "env": {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+        }
         if os.name != "nt":
             # POSIX 下放入独立进程组，停止时能一并结束 run_all 派生的子步骤
             popen_kwargs["start_new_session"] = True

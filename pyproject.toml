@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-source-audit"
+version = "0.4.0"
+description = "AI 协查漏洞挖掘工作流：切片、初筛、导出、复核与可复现评测"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "ai-source-audit contributors" }]
+keywords = ["security", "sast", "llm", "code-audit", "semgrep", "benchmark"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3.11",
+  "Topic :: Security",
+]
+
+dependencies = [
+  "requests>=2.31",
+  "PyYAML>=6.0",
+  "tqdm>=4.66",
+  "click>=8.1",
+]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.9"]
+dev = ["pytest>=8.0", "httpx>=0.27"]
+
+[project.scripts]
+audit-slice = "scripts.slice_source:main"
+audit-review = "scripts.run_audit:main"
+audit-export = "scripts.export_findings:main"
+audit-sarif = "scripts.export_sarif:main"
+audit-benchmark = "scripts.benchmark:main"
+audit-baseline = "scripts.run_baseline:main"
+audit-pipeline = "scripts.run_all:main"
+
+[tool.setuptools]
+packages = ["scripts"]
+
+[tool.setuptools.package-data]
+scripts = ["*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["scripts"]
+omit = ["scripts/mock_ollama_server.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+# 保守阈值：本地环境无法安装 coverage（沙箱拒绝写 site-packages），
+# 首次 CI 拿到实测值后再按实测上调（目标 70）。
+fail_under = 60
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"

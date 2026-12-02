@@ -1,0 +1,99 @@
+# 确定性规则基线（baseline）
+#
+# 用途：回答"这些漏洞到底需不需要 LLM"。同一份切片、同一套真值，用确定性规则跑一遍，
+# 和 LLM 结果放在一起比 Recall / Precision / 成本。
+#
+# 这些规则刻意只覆盖 demo_target 里出现的那 8 类"单行 sink"，与 prompt 的类别一一对应。
+# 它们不是产品级 Semgrep 规则（没有数据流、没有 sanitizer 跟踪），
+# 但正因为如此，它们给出了"纯模式匹配能拿到什么"的下界答案。
+#
+# 每条规则字段：
+#   id/category/cwe  与 benchmark 真值口径对齐
+#   pattern          Python 正则（IGNORECASE | MULTILINE）
+#   rationale        为什么这条模式算可疑（报告里会引用）
+version: 1
+
+rules:
+  - id: B-SQL-01
+    category: sql_injection
+    cwe: CWE-89
+    pattern: >-
+      (?i)\b(?:select|insert\s+into|update|delete\s+from)\b[^\n]{0,200}?["']\s*\+
+    rationale: SQL 语句以字符串拼接方式构造（引号后直接 + 变量）
+
+  - id: B-CMD-01
+    category: command_injection
+    cwe: CWE-78
+    # eval/exec 是代码注入，归到同一类别（与 prompt 的口径一致）。
+    # 真实回归：CVE-2025-6101（letta interface.py）就是 eval(function_args)，
+    # 老版本规则没有这一条，在真实代码上直接 0 召回——规则漏写一条就等于能力归零。
+    pattern: >-
+      os\.system\s*\(|\beval\s*\(|\bexec\s*\(|(?:subprocess\.(?:call|run|Popen)|Runtime\.getRuntime\(\)\.exec|\.exec)\s*\([^\n]{0,200}?shell\s*=\s*True|exec\.Command\s*\([^\n]{0,80}?"-c"
+    rationale: 命令/代码拼接进执行入口（os.system / eval / shell=True / exec -c）
+
+  - id: B-CMD-02
+    category: command_injection
+    cwe: CWE-78
+    pattern: >-
+      \brt\.exec\s*\(\s*"[^"]*"\s*\+|new\s+ProcessBuilder\s*\(\s*[A-Za-z_]\w*\s*,|syscall\.Exec\s*\(
+    rationale: 用户可控参数进入进程创建 API
+
+  - id: B-CRYPTO-01
+    category: weak_crypto
+    cwe: CWE-327
+    pattern: >-
+      \b(?:hashlib|hash)\s*\.\s*(?:md5|sha1)\s*\(|MessageDigest\.getInstance\s*\(\s*"(?:MD5|SHA-?1)"
+    rationale: 使用 MD5 / SHA1 等弱摘要
+
+  - id: B-SECRET-01
+    category: hardcoded_secret
+    cwe: CWE-798
+    # 关键字常常是长标识符的一部分（DB_PASSWORD / STRIPE_API_KEY），
+    # 所以两侧用 \w* 包住，而不是 \b……\b——后者在 DB_PASSWORD 里根本匹配不到 password。
+    pattern: >-
+      (?i)\b\w*(?:password|passwd|pwd|secret|api[_-]?key|token|access[_-]?key)\w*\s*=\s*["'][^"'\n]{6,}["']
+    rationale: 口令/密钥以字面量形式写在代码里
+
+  - id: B-TRANSPORT-01
+    category: weak_transport
+    cwe: CWE-319
+    # 回环地址不是"传输被监听"的问题：真实代码里 http://127.0.0.1 极其常见，
+    # 不加这个例外会产生大量无意义告警（Semgrep 官方规则同样排除 localhost）。
+    pattern: >-
+      ["']http://(?!127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])[^"'\n]+["']
+    rationale: 明文 http:// URL 字面量（已排除回环地址）
+
+  - id: B-PATH-01
+    category: path_traversal
+    cwe: CWE-22
+    pattern: >-
+      \bopen\s*\(\s*[A-Za-z_]\w*\s*[,)]|(?:FileInputStream|FileReader|ioutil\.ReadFile|os\.(?:Open|Remove)|Files\.readAllBytes)\s*\(\s*[A-Za-z_]\w*\s*[,)]
+    rationale: 打开文件时路径来自变量而非字面量
+
+  - id: B-PATH-02
+    category: path_traversal
+    cwe: CWE-22
+    pattern: >-
+      (?:new\s+File|new\s+FileInputStream|os\.(?:Open|Remove)|open)\s*\(\s*[^)\n]*"\s*\+\s*[A-Za-z_]\w*
+    rationale: 文件路径由字符串拼接得到
+
+  - id: B-SSRF-01
+    category: ssrf
+    cwe: CWE-918
+    pattern: >-
+      (?:requests\.(?:get|post|put|delete)|urllib\.request\.urlopen|urlopen|http\.(?:Get|Post)|new\s+URL)\s*\(\s*[A-Za-z_]\w*
+    rationale: 请求 URL 由变量提供（非字面量）
+
+  - id: B-DESER-01
+    category: insecure_deserialization
+    cwe: CWE-502
+    pattern: >-
+      \b(?:pickle|marshal)\.loads?\s*\(|\byaml\.load\s*\(|new\s+(?:ObjectInputStream|XMLDecoder)\s*\(
+    rationale: 反序列化外部数据（无安全加载器）
+
+  - id: B-XSS-01
+    category: xss
+    cwe: CWE-79
+    pattern: >-
+      (?:innerHTML\s*=|document\.write\s*\(|response\.getWriter\(\)\.(?:print|write)\s*\()[^\n]{0,80}\+
+    rationale: 未转义内容拼进 HTML 输出

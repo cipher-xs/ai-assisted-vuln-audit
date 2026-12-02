@@ -144,9 +144,9 @@
 - 所属模块：{{module_hint}}（如果为 None 忽略）
 
 源码：
-```{{lang}}
+{{src_fence}}{{lang}}
 {{source_chunk}}
-```
+{{src_fence}}
 
 请直接输出 JSON，不要有任何前言或解释文字。
 注意：category 只填源码中真实命中的；未命中的类别不要出现。snippet 必须是源码逐字原文。

@@ -9,6 +9,11 @@
 > - 👤 你负责：漏洞真伪验证、风险判定、PoC 编写、最终报告
 >
 > 本仓库**不提供"AI 一键挖出漏洞"的解决方案**。行业反感此类表述，请理解为"让 AI 帮你省一遍初筛时间"。
+>
+> **⚠️ 先跑确定性基线再看模型**：`python scripts/run_all.py --provider mock --with-baseline` 会输出
+> 一张「模型 vs 规则」同台对比表。当前真值集全是单行模式型漏洞，11 条正则的 F1（91.7%）
+> 明显高于 mock provider（71.4%）——这说明这类漏洞根本不需要 LLM。LLM 的价值只能由
+> 规则引擎表达不了的语义类漏洞来证明，而这类真值目前**还没有**。
 
 ---
 
@@ -17,12 +22,15 @@
 ```
 repo/
 ├── README.md                         ← 你现在看的文件
+├── pyproject.toml                    ← 打包元数据与 audit-* 命令行入口（pip install -e .）
+├── SECURITY.md                       ← 安全问题报告渠道与已知限制
+├── CHANGELOG.md                      ← 变更记录（0.4.0 起的口径变更都记在这里）
 ├── .gitignore                        ← 安全结界
 ├── requirements.txt                  ← Python 依赖
 ├── config/
 │   └── config.example.yaml           ← 配置模板（复制为 config.yaml 后填写）
 ├── prompts/
-│   ├── code_audit_v5f.md             ← 默认审计 Prompt（英文，~1560 token，适配 5120 ctx）
+│   ├── code_audit_v5f.md             ← 默认审计 Prompt（英文，~1640 token，适配 5120 ctx）
 │   ├── code_audit_v5e.md             ← 上一版英文 Prompt（v5 + 负向 few-shot）
 │   ├── code_audit_v5.md              ← 中文 v5（需更大 num_ctx）
 │   ├── code_audit_v6.md              ← 实验版 Prompt（负例抽象化；实测召回退化，未采用）
@@ -30,23 +38,40 @@ repo/
 │   ├── vulnerability_conjecture.md   ← 漏洞猜想 Prompt（盯住一块猜怎么打）
 │   ├── codeql_rule_gen.md            ← CodeQL 规则生成 Prompt
 │   └── prescreen_rules.yaml          ← 高危调用预筛规则（命中才送模型）
+├── baseline/                         ← 确定性规则基线（回答"这些洞需不需要 LLM"）
+│   ├── rules.yaml                    ← 11 条正则规则，输出与 audit_results.jsonl 同构
+│   └── semgrep/                      ← 可选的 Semgrep 规则集（语义 pattern，需本机 semgrep）
 ├── scripts/
 │   ├── slice_source.py               ← 源码切片器
 │   ├── run_audit.py                  ← 把切片喂给 AI（Ollama / Claude / DeepSeek / mock）
+│   ├── run_baseline.py               ← 确定性规则基线（正则 / semgrep JSON 转换）
+│   ├── taint.py                      ← 轻量污点分析（整文件；reachable/config/sanitized/unknown）
+│   ├── run_triage.py                 ← 对规则 lead 做单条研判（默认只研判 unknown）
+│   ├── export_sarif.py               ← SARIF 2.1.0 导出（接 GitHub Code Scanning / DefectDojo）
 │   ├── export_findings.py            ← 导出可疑点清单（JSON + Markdown）
 │   ├── export_reviews.py             ← 按复核状态导出（派生视图，可随时重算）
 │   ├── benchmark.py                  ← 质量度量基线（Recall / Precision / F1 / 分类别指标）
-│   └── run_all.py                    ← 一键入口：slice → audit → export → benchmark 全链路编排
+│   ├── run_all.py                    ← 一键入口：slice → audit → export → benchmark（可选 baseline）
+│   └── _console.py                   ← 控制台编码兜底（中文 Windows 的 GBK 不会让 emoji 崩掉流水线）
 ├── webapp/                           ← 可视化平台（本地 FastAPI + 原生单页）
 │   ├── app.py                        ← 后端 API
 │   └── static/index.html · app.js · style.css  ← 前端
 ├── tests/
 │   ├── test_audit_core.py            ← 核心逻辑（缓存、校验、预筛）
 │   ├── test_export_and_benchmark.py  ← 导出与 benchmark
-│   ├── test_slice_and_pipeline.py    ← 切片与全链路 mock
+│   ├── test_slice_and_pipeline.py    ← 切片、全链路 mock、GBK 控制台回归
 │   ├── test_webapp.py                ← 可视化平台 API 与安全
+│   ├── test_baseline.py              ← 规则基线（含 semgrep JSON 转换）
+│   ├── test_taint.py                 ← 污点分析：常量/参数/净化/配置/未知 五档
+│   ├── test_triage.py                ← 研判通道契约（三态、过滤、降级、围栏）
+│   ├── test_prompt_hygiene.py        ← prompt 不得复用被测代码/字面量/文件名
+│   ├── test_packaging.py             ← pyproject/版本号/命令行入口/两种调用方式
+│   ├── test_sarif.py                 ← SARIF 结构与相对路径、跨 run 指纹稳定性
+│   ├── test_robustness.py            ← 解析器性质测试、历史 raw 回放、跨进程锁
 │   ├── test_review_export.py         ← 复核结果导出
 │   └── test_live_providers.py        ← 真实 Provider 冒烟测试（默认跳过）
+├── examples/
+│   └── github-actions-audit.yml      ← 接入 GitHub Code Scanning 的最小工作流
 └── experiments/
     ├── template.md                   ← 单次实验日志模板
     └── runs/                         ← 每次实验的运行数据（.gitignore 已忽略）
@@ -56,11 +81,22 @@ repo/
 
 ## 快速上手
 
-### 1. 安装依赖
+### 1. 安装
 
 ```bash
+# 方式 A（推荐）：以可编辑包安装，之后可以直接用命令行入口
+pip install -e ".[web,dev]"
+audit-pipeline --provider mock --with-baseline     # 等价于 python scripts/run_all.py ...
+
+# 方式 B：只用依赖，不装包（脚本模式）
 pip install -r requirements.txt
+python scripts/run_all.py --provider mock
 ```
+
+> 数据文件（`prompts/`、`baseline/`、`config/`）留在仓库根目录，因此当前只支持 **editable 安装**；
+> 打 wheel 还需要把这些资源打进包（见 `CHANGELOG.md` 的 Known limitations）。
+> CI 会真跑一次 `pip install -e . --no-deps` 并检查 `audit-*` 入口；本机缺 `wheel` 时那条集成测试会显式跳过，
+> 不会假装通过。
 
 ### 2. 准备本地模型（默认 provider = ollama）
 
@@ -102,18 +138,21 @@ export DEEPSEEK_API_KEY=sk-xxxx
 `run_all.py` 串联 **slice → audit → export → benchmark** 全链路，自动做门控校验，产出完整 artefact 集合到 `experiments/runs/<timestamp>/`。
 
 ```bash
-# 最简（默认 Ollama + code_audit_v5 prompt + demo_target）
+# 最简（默认 Ollama + code_audit_v5f prompt + demo_target）
 python scripts/run_all.py
 
 # 自定义目标 + 跳过 benchmark（benchmark 测速会额外请求一次模型）
 python scripts/run_all.py \
   --target ./path/to/target_repo/ \
-  --prompt code_audit_v5 \
+  --prompt code_audit_v5f \
   --provider ollama \
   --skip-benchmark
 
 # 无 LLM 依赖的 mock 跑通（秒级，用于验证工作流编排是否正常）
 python scripts/run_all.py --provider mock
+
+# 同时跑确定性规则基线，打印"模型 vs 规则"同台对比（强烈建议先跑这个）
+python scripts/run_all.py --provider mock --with-baseline
 
 # 10 分钟快速验证：真实 Ollama 但只审前 3 个切片（避免等完整扫描）
 python scripts/run_all.py --target ./target_repo --max-slices 3 --skip-benchmark
@@ -140,7 +179,11 @@ python scripts/run_all.py --target ./target_repo -o experiments/runs/<timestamp>
 | `findings_summary.json` | 结构化可疑点清单 |
 | `findings_report.md` | 人工可读报告（绝对行号；伪造 snippet 单独隔离，不计入可疑点） |
 | `benchmark_report.txt` | 质量度量（Recall / Precision / F1 / 分语言 / 置信区间；分难度与负例仅当真值含对应字段时才有意义） |
+| `baseline_results.jsonl` | 确定性规则基线的结果（`--with-baseline`；与 audit 结果同构，可直接打分） |
+| `benchmark_baseline_report.txt` | 基线的同口径评分报告（`--with-baseline` + benchmark 同时启用时） |
 | `run_manifest.json` | 运行元数据（含 Prompt/模型/参数指纹、各步骤退出码与耗时） |
+| `findings.sarif` | SARIF 2.1.0（每次 run 必产出；`partialFingerprints` 让同一问题跨 run 保持同一 ID） |
+| `slices_meta.json` | 切片旁路清单：被跳过的文件（大小/读取失败）、解码异常的文件与替换字符数 |
 
 **返回协议**：
 - exit code `0`：全链路成功（status=ok）
@@ -156,11 +199,11 @@ python scripts/slice_source.py \
   --max-lines 150 \
   --overlap 20
 
-# Step 2: 审计（默认 Ollama 本地模型，prompt 默认 code_audit_v5）
+# Step 2: 审计（默认 Ollama 本地模型，prompt 默认 code_audit_v5f）
 python scripts/run_audit.py \
   --config config/config.yaml \
   --slices ./experiments/runs/<timestamp>/slices.jsonl \
-  --prompt code_audit_v5 \
+  --prompt code_audit_v5f \
   --output ./experiments/runs/<timestamp>/audit_results.jsonl
 
 # （可选）用漏洞猜想 prompt 针对特定逻辑跑
@@ -233,7 +276,28 @@ py -3.11 scripts/benchmark.py -r experiments/runs/<ts>/audit_results.jsonl --tru
 
 **报告字段**
 
-`recall` / `precision` / `f1`、`total_chunks` / `prescreened_chunks` / `model_audited_chunks` / `coverage_rate`、`per_category`、`per_language`、`per_difficulty`、`cross_file`、`negatives`（负例误报）、`shadow_hits`（相邻真值挤占）、`group_recall`（仅 `--group-adjacent`）、`recall_ci` / `precision_ci`（Wilson 95%）、`bootstrap`（可选）、`quarantined_excluded`（snippet 未校验被隔离的标记数）。
+`recall` / `precision` / `f1`、`total_chunks` / `prescreened_chunks` / `model_audited_chunks` / `coverage_rate`、`per_category`、`per_language`、`per_difficulty`、`cross_file`、`negatives`（负例误报）、`shadow_hits`（相邻真值挤占）、`group_recall`（仅 `--group-adjacent`）、`recall_ci` / `precision_ci`（Wilson 95%）、`bootstrap`（可选，含 **`f1` 区间**）、`quarantined_excluded`（snippet 未校验被隔离的标记数）、**`fabrication_rate`**（隔离占比）、**`precision_with_quarantine`**（把隔离也算误报的敏感性精确率）。
+
+报告头会打印 `provider / model / prompt / prompt_sha256`，并对 `mock` 明确标注"不是 LLM"——没有这一步，一份 mock 结果很容易被当成模型成绩引用。
+
+**新增的关键字段（用于区分"模型没找到"和"流程没给机会"）**：
+
+| 字段 | 含义 |
+|---|---|
+| `truth_audited` | 真值所在切片**真的送过模型**的条数 |
+| `truth_prescreened_only` | 真值所在切片被预筛跳过（从未送审）的条数 |
+| `truth_no_chunk` | 真值不在任何切片里（切片参数/边界问题）的条数 |
+| `recall_ceiling` | 当前预筛+切片允许的召回上限。它 < 100% 时，Recall 低不是模型的错 |
+| `recall_at_audited` | 只在"真被审过"的真值上算的召回 |
+| `fabrication_rate` / `precision_with_quarantine` | 隔离标记占比；把隔离也算误报时的精确率 |
+
+**成对比较**（判断两个版本/两个模型的差异是否显著，而不是看两个百分点）：
+
+```bash
+python scripts/benchmark.py -r new.jsonl --compare-with old.jsonl
+# 输出：都命中/仅A/仅B/都不中 + McNemar 精确检验 p 值
+# p >= 0.05 时正确表述是"差异不显著"，不是"A 比 B 高 5 个点"
+```
 
 **真值文件格式**
 
@@ -261,47 +325,108 @@ py -3.11 -m pytest tests -q
 
 > **CI**：`.github/workflows/test.yml` 在 push / PR 时用 Python 3.11 执行同一套 `pytest tests -q`，只使用 mock provider，不拉 Ollama、不调用真实 API；真实 Provider 冒烟测试仍默认跳过。
 
-> **样本量说明**：下表所有指标均基于 `demo_target` 基准集——7 个文件、45 条真值（35 条漏洞正例 + 10 条 `safe/safe_patterns.py` 的 `expected=silent` 安全负例；`difficulty` 仅粗分 `L1`/`L2`，未覆盖 `L3`/`L4`）。**小样本波动大**，负例只有 10 条，误报率估计同样不稳定；不同运行间 TP 能差 ±2，F1 波动 ±5% 正常。切勿把这些数字理解为"通用评估结果"，它仅用于对比同一模型在同一集合上 Prompt/参数的相对优劣。对真实项目，请以 snippet 可定位、报告可读、人工复核能闭环为验收标准，benchmark 跳过不跑。
+> **样本量说明（适用于本节之后的所有表格）**：所有指标基于 `demo_target` —— 7 个文件、45 条真值（35 条漏洞正例 + 10 条 `expected=silent` 负例；`difficulty` 仅 L1/L2）。2026-12-02 已把真值源码里的**答案注释中性化**，prompt 也不再复用 demo 字面量，但三条结构性缺陷没变：样本只有 45 条、无 holdout、全是单行 sink。Wilson CI 约 ±16pp，同配置重复跑 F1 极差 5–10pp。**切勿把这些数字理解为"通用评估结果"**，它只用于同集回归对比；对真实项目，请以 snippet 可定位、报告可读、人工复核能闭环为验收标准，benchmark 跳过不跑。
 
-### Prompt 版本对比（同切片 / codellama:7b / benchmark.py LINE_WINDOW=10）
+### 评测口径与当前结果（2026-12-02 重置）
 
-| 版本 | 策略 | Recall | Precision | F1 | TP | FP | 备注 |
-|------|------|--------|-----------|-----|-----|-----|------|
-| v1 | 初始版，类别粗、无反例 | 25.0% | 16.0% | 19.5% | 4 | 21 | baseline |
-| v2 | 强化类别定义 + 反例 | **56.2%** | 25.0% | 34.6% | 9 | 27 | 召回暴涨但"凑类别"幻觉、精确率掉 |
-| v3 | 禁凑类别 / 禁抄正例 / 自查清单 | 43.8% | 35.0% | 38.9% | 7 | 13 | FP 砍半，v2→v3 最干净改进 |
-| v4 | 正例去字面化（抽象描述） | 25.0% | 13.8% | 17.8% | 4 | 25 | 回退——7B 模型失去识别锚点，放弃 |
-| **v5（当前默认）** | v3 + 负向 few-shot 错误示例 | **50.0%** | **44.4%** | **47.1%** | **8** | **10** | TP↑ FP↓，两指标同涨，正例幻觉清零 |
-| v6 | v5 负例抽象化（去掉可抄代码）+ CWE 映射 + 同一行单类别 | - | - | - | 0 | 2 | ❌ 13B 在 CVE-2025-6101 上漏报真实 eval 注入、报 2 条误报，召回退化，不采用 |
+> **⚠️ 历史数字已失效，不要再引用。** 2026-12-02 修了三处"会改变分数"的问题：
+>
+> 1. **demo_target 的答案注释被中性化**。原来每条漏洞上方直接写着 `# ⚠️ 故意 SQL 拼接`、
+>    `// --- command_injection (强 sink S07) ---`，模型读注释就能命中——那不是检测能力。
+> 2. **prompt 的 few-shot 不再复用被测代码的字面量**。旧 v5f 的 `DB_PASSWORD = "supersecret"`、
+>    `open("./uploads/" + user_path)` 与 demo 同形，"Wrong type 2" 甚至点名 `file_io.py` 并给出
+>    标准答案；模型照抄 prompt 就能拿分。现在由 `tests/test_prompt_hygiene.py` 在 CI 里守住。
+> 3. **报告头开始打印 provider/model/prompt 指纹**，mock 结果显式标注"不是 LLM"。
+>
+> 旧表（v1–v6 的 F1 爬坡、7B vs 13B）保留在 `experiments/runs/2026*/` 与 git 历史里作为实验记录，
+> 但**不能再当成"当前能力"**：那批数字是在"带答案的考题 + 抄得到的示例"上测出来的。
 
-详见 `SKILL.md`：`.trae/skills/prompt-opt-compare/`。每个版本的完整 artefact 在 `experiments/runs/20261126_121707/` 下（同切片，可直接 benchmark 对比）。
+#### 当前可复现的口径（demo_target：7 切片 / 45 条真值 / 同机同参）
 
-> 注：以下三张表为历史实验数据，当时内置真值为 16 条（4 文件）；当前内置真值为 45 条（7 文件：35 正例 + 10 负例，难度仅 L1–L2），旧数字不可与新结果直接对比。
+| 被测系统 | Recall | Precision | F1 | 成本 | 说明 |
+|----------|--------|-----------|-----|------|------|
+| **确定性规则基线**（`baseline/rules.yaml`） | **94.3%** | **89.2%** | **91.7%** | 0 token | 11 条正则，可复现、无幻觉 |
+| mock provider（正则启发式，仅演示） | 57.1% | 95.2% | 71.4% | 0 token | 只用来验证流水线，不代表模型 |
+| 本地 LLM（7B / 13B） | 待重测 | 待重测 | 待重测 | 1–5 min/切片 | 旧数字已作废 |
 
-#### 模型对比（同切片 / 同 `code_audit_v5` / 当时 16 条真值；历史数据）
+复现（秒级，不需要模型）：
 
-| 模型 | Recall | Precision | F1 | TP | FP | 解析成功率 | 单切片耗时 |
-|------|--------|-----------|-----|----|----|-----------|-----------|
-| codellama:7b (Q4_0) | 50.0% | 44.4% | 47.1% | 8 | 10 | 75~100%（偶发 JSON 截断） | ~30s |
-| codellama:13b (Q4_0) | 50.0% | 36.4% | 42.1% | 8 | 14 | 100% | ~3min |
+```bash
+python scripts/run_all.py --provider mock --with-baseline
+# 产出：[H2H] 同切片 / 同真值：模型 vs 确定性规则
+```
 
-13B 的收益主要在**稳定性**（JSON 不再截断、真实项目上不再整片瞎凑），代价是慢约 4 倍、FP 略多。若追求 demo_target 上的 F1 峰值，7B + v5 仍是当前最优；若跑真实项目、要求输出可用，13B 更稳。
+真实模型重测（需要 Ollama）：
 
-#### 上下文预算修正后的复测（num_ctx 5120 / num_predict 1024 / max_lines 150，当时 16 条真值；历史数据）
+```bash
+python scripts/run_all.py --provider ollama --with-baseline
+```
 
-证据目录：`experiments/runs/20261126_ab_v5e/`（同一切片文件，四组输出 + benchmark 报告）
+#### 这条结论必须先读
 
-| 模型 | Prompt | Recall | Precision | F1 | TP | FP | 解析成功率 |
-|------|--------|--------|-----------|-----|----|----|-----------|
-| codellama:7b | v5（中文） | 56.2% | 50.0% | **52.9%** | 9 | 9 | 100% |
-| codellama:7b | v5e（英文） | 56.2% | 42.9% | 48.6% | 9 | 12 | 100% |
-| codellama:13b | v5（中文） | 31.2% | 26.3% | 28.6% | 5 | 14 | 100% |
-| codellama:13b | v5e（英文） | 25.0% | 23.5% | 24.2% | 4 | 13 | 100% |
+**规则基线在当前真值集上大幅领先。** 这不奇怪：45 条真值全是"单行 sink"——`eval`、拼接 SQL、
+`md5`、硬编码密钥、`http://`、`open(变量)`——正好是确定性规则的舒适区。
 
-结论：
-- **7B + v5 仍是默认最优**：上下文不再截断后 TP 8→9、FP 10→9，F1 47.1%→52.9%，纯配置修正带来的收益。
-- **v5e（英文版）两个模型 F1 都更低**，不采纳为默认（详见"已否决的实验"）。
-- 13B 在 demo_target 上反而从 TP8 掉到 TP5：该集合只有 4 切片/当时 16 条真值，13B 单次运行波动大，不宜据此改默认；真实项目仍以"snippet 可定位 + 报告可读"验收。
+于是：
+
+- 对**模式型漏洞**，正确架构是 `Semgrep/Bandit 先跑 → LLM 只做研判（降误报）`，成本能降一个数量级；
+- LLM 值得付钱的地方只剩规则引擎**表达不了**的：跨函数污点、鉴权/越权、业务逻辑、竞态。
+  这几类当前真值集**一条都没有**，所以"LLM 更强"这个结论现在**无法证明**，只能是下一步的实验。
+
+这也是本仓库现在的自我定位：不是"AI 审计平台"，而是
+**一套可复现的评测装置 + 一条把规则与模型放在同一张表上的流水线**。
+
+#### 基线怎么跑（两种引擎）
+
+```bash
+# 1) 内置正则规则（默认，无外部依赖）
+python scripts/run_baseline.py --slices experiments/runs/<ts>/slices.jsonl \
+    --output experiments/runs/<ts>/baseline_results.jsonl
+python scripts/benchmark.py -r experiments/runs/<ts>/baseline_results.jsonl --bootstrap 200
+
+# 2) 用真实的 Semgrep 规则（需要本机 semgrep 可用）
+semgrep --config baseline/semgrep --json --quiet ./target > semgrep.json
+python scripts/run_baseline.py --slices ... --output ... --engine semgrep --semgrep-json semgrep.json
+```
+
+> 为什么 semgrep 走"先导出 JSON 再转换"：CI / 受限沙箱里 semgrep 二进制经常起不来
+> （读不到系统证书库会直接 abort）。把"执行"和"结果转换"解耦，转换逻辑就能单测
+> （`tests/test_baseline.py`），执行失败也只影响一次实验，不影响仓库。
+
+#### 真实代码基线（2026-12-02，CVE-2025-6101）
+
+demo 上的数字不能外推——用真实 letta 仓库验证过：
+
+| 臂 | 召回 | 精确率 | 输出可用性 |
+|---|---|---|---|
+| 规则基线（出货的 11 条） | **0/2** | 0% | 2 条标记，人工 5 秒可排除 |
+| 规则基线（补 `eval(` 规则 + 回环例外后） | **2/2** | 66.7% | 2 TP + 1 灰区 |
+| codellama:7b（`num_ctx=6144`，本机 CPU） | **0/2** | 0% | 59 条标记中 45 条被隔离（76%） |
+| codellama:13b（历史 run，旧 prompt） | **0/2** | — | `interface.py` 8 个切片全部 0 标记 |
+
+同时测得：**真实仓库的预筛放行率只有 31%**（96/310 切片），模型从未看到另外 214 个切片；规则基线全仓输出 81 条 leads（可人工承担）。
+
+**真实代码 holdout（letta 0.4.1，39 条真值：11 漏洞 / 28 安全负例）**：规则基线 TP 11 / FP 0 / FN 0，
+Recall ceiling 100%；但**只复核 `reachable` 只能覆盖 2/11 个真值**——所以不要把 reachable 当门槛，
+复核队列应取 `reachable ∪ unknown`。详见 [docs/studies/letta-holdout/](docs/studies/letta-holdout/README.md)。
+
+**路径穿越 / SSRF 的单独判读**：53 条 lead 里可人工判定的 14 条，**14 条全部是误报**
+（常量路径、CLI 参数、provider 配置 URL）。这两类 regex 只产出线索，必须接数据流才能用。
+
+结论：demo 的 94.3% 度量的是"规则与 demo 同构程度"，不是真实检测能力；模型在一个已知 CVE 上、上下文未被截断的条件下也没有找到它。
+完整设计与局限见 [docs/studies/2026-12-02-cve-real-code.md](docs/studies/2026-12-02-cve-real-code.md)，真值与复现脚本在 [docs/studies/cve-2025-6101/](docs/studies/cve-2025-6101/)。
+
+#### 已知的口径缺陷（别假装没有）
+
+| 缺陷 | 现状 | 影响 |
+|------|------|------|
+| 真值只有 45 条、7 个文件，19 条挤在 2 个文件 | 未变 | 置信区间约 ±16pp，同配置重复跑 F1 极差 5–10pp |
+| 无 holdout，prompt 在同一个集合上调 | 未变 | 只能做**同集回归对比**，不能当通用准确率 |
+| 真值钉在"构造行"，模型报"sink 行" | 未修 | 相邻行会被算成 1 TP + 1 FP（当前 mock/基线各吃 3–4 条这种误差） |
+| 全部是单行 sink，无跨函数/鉴权/逻辑 | 未修 | 结论不能外推到真实项目 |
+
+要修前三条，得先把真值扩到 150+ 条、按文件切 dev/holdout，并在比较时用**配对检验**而不是看两个
+百分点的差。
 
 
 #### 上下文预算（实测，决定报告质量的上限）
@@ -322,15 +447,47 @@ py -3.11 -m pytest tests -q
 - v5e：2101 + 1950 + 1024 = 5075 ✓
 - v5：3562 + 1950 + 1024 = 6536 ✗（长文件会被截断 1400+ token；demo_target 因文件只有 32-41 行不受影响）
 
-> 默认 prompt 为 v5：v5e 虽然省 1461 token，但 F1 在两个模型上都更低，不采纳为默认；v6 负例抽象化后 13B 漏报真实漏洞，同样不采用。长文件真实项目可把 `max_lines_per_chunk` 降到 60-80 换上下文空间。
+> 默认 prompt 是 **v5f**（英文，约 1640 token，见 `run_audit.py --prompt` 默认值）：v5e 更省 token 但旧实验里 F1 更低，v6 负例抽象化后 13B 漏报真实漏洞，都不采用。长文件真实项目可把 `max_lines_per_chunk` 降到 60-80 换上下文空间。
 
 #### 已否决的实验（勿重复）
+
+> 下表是 2026-11 的实验，当时真值只有 16 条且带答案注释，数字只能看"方向性结论"（哪种 prompt 结构会诱发类别轮转），不能用来判断当前版本强弱。
 
 | 版本 | 改法 | 结果 | 结论 |
 |------|------|------|------|
 | v6-intent | 新增「框架安全写法」负向清单（固定模板名 / 参数化 SQL / 单纯取参一律不报） | 13B F1 42.1% → 18.1%，类别轮转（`pickle.loads`→sql_injection、`sha1`→xss），且抄 prompt 正例 | ❌ 清单式负向说明会诱导逐行配对，7B/13B 同样中招 |
 | v5e | v5 逐段英文化（3562→2101 token，解决长切片上下文截断） | 7B F1 52.9%→48.6%（FP 9→12）、13B F1 28.6%→24.2%（TP 5→4） | ❌ 省 token 但召回/精确率都吃亏，不采纳为默认；文件保留作实验证据 |
 | v6 | v5 负例去掉可抄代码 + CWE 映射 + 同一行单类别 | 13B 在 CVE-2025-6101 上：0 命中真实 eval 注入（v5 命中）、2 条误报（`print(fstr.format())`→xss、`if dump:`→DoS） | ❌ 负例具体化才是 v5 的召回锚点，抽象化后漏报；文件保留作实验证据 |
+
+### 4.3 接入 CI（SARIF）
+
+每次 run 都会产出 `findings.sarif`（SARIF 2.1.0，带 `partialFingerprints`，同一问题跨 run 同一 ID）。
+GitHub Code Scanning 的最小接入方式见 `examples/github-actions-audit.yml`：跑一次
+`audit-pipeline`，把 `out/findings.sarif` 交给 `github/codeql-action/upload-sarif`。
+
+> 注意：自托管 runner 用 ollama；云端 provider 会把源码切片发出去，接 CI 前先确认合规。
+> mock provider 只验证链路，不要用它的结果当漏洞结论。
+
+### 4.4 污点分析与 lead 研判（降噪）
+
+规则只回答"这里有个 sink"，不回答"值是否可控"。两步补齐：
+
+```bash
+# 1) 确定性污点分析（默认随基线启用）：给每条 lead 挂 reachable / config / sanitized / unknown
+python scripts/run_baseline.py --slices <slices.jsonl> --output baseline.jsonl
+
+# 2) 只把 unknown 交给模型研判（reachable/config 已由静态分析定档，不需要模型转述）
+python scripts/run_triage.py -b baseline.jsonl -s <slices.jsonl> \
+    -o triage.jsonl --provider ollama --config config/config.yaml
+```
+
+- 污点分析在**整文件**上做：切片常从函数中间开始，只看切片会把参数/赋值链切断。
+- 状态含义：`reachable`=攻击者输入、`config`=环境变量/启动参数、`sanitized`=经过 realpath/转义/整数化、`unknown`=文件内追不到来源、`n/a`=该类别不依赖数据流（硬编码密钥/弱算法/明文传输）。
+- 默认 `--only-states unknown`：真实代码实验里，7B 对 `config` 的 lead 仍然答 yes，等于没做区分（见研究文档）。
+- **研判通道已关闭当门槛**（21 条标注 lead 上 13B 良性 no 率 0/15，AUC=0.5）：
+  见 [docs/studies/triage-decision/](docs/studies/triage-decision/README.md)。它只用于人工查看模型如何读上下文。
+- 复核队列 = `reachable ∪ unknown`；`config` / `sanitized` / `n/a` 可以跳过。**不要只看 reachable**：
+  在 39 条真实 holdout 上它只覆盖 2/11 个真值（`exec(tool.source_code)` 这类值来自对象属性，静态分析给 unknown）。
 
 ### 5. 跑 CodeQL 规则生成
 
@@ -376,7 +533,18 @@ codeql query compile CustomQuery.ql
 | 可疑点去重 + 分组 | ✅ 已实现 | scripts/export_findings.py |
 | 导出 Markdown 报告 + 人工复核表 | ✅ 已实现 | findings_report.md |
 | 质量度量基线（召回/精确/速度） | ✅ 已实现 | scripts/benchmark.py |
-| 按函数/类边界切片（LSP） | 🚧 规划中 | 需 tree-sitter 或 LSP 协议 |
+| **确定性规则基线 + 模型同台对比** | ✅ 已实现 | `scripts/run_baseline.py` + `--with-baseline`，产出 `[H2H]` 对比表；semgrep JSON 可转换接入 |
+| **轻量污点分析** | ✅ 已实现 | `scripts/taint.py`：整文件数据流，输出 reachable/config/sanitized/unknown，附来源与传播路径 |
+| **Lead 研判通道** | ✅ 已实现 | `scripts/run_triage.py` + `prompts/lead_triage.md`；默认只研判 `unknown`，结论仅作建议 |
+| **prompt 卫生检查**（示例不得复用被测代码） | ✅ 已实现 | `tests/test_prompt_hygiene.py`，CI 拦截"prompt 里出现 demo 代码/字面量/文件名" |
+| **F1 区间 + 编造率敏感性** | ✅ 已实现 | `--bootstrap` 同时给 R/P/F1 区间；报告单列 `fabrication_rate` 与"隔离也算误报"的 Precision |
+| **SARIF 导出 + CI 示例** | ✅ 已实现 | 每次 run 产出 `findings.sarif`；`examples/github-actions-audit.yml` 可直接接 Code Scanning |
+| **成对比较（McNemar 精确检验）** | ✅ 已实现 | `benchmark.py --compare-with`，回答"这 5 个百分点是不是噪声" |
+| **编码探测与旁路清单** | ✅ 已实现 | BOM/utf-8/gb18030 探测；跳过文件与替换字符写入 `slices_meta.json` 与 manifest |
+| **可安装包** | ✅ 已实现 | `pyproject.toml` + `audit-*` 命令行入口；`SECURITY.md` / `CHANGELOG.md` |
+| **Windows 默认代码页 CI** | ✅ 已实现 | `.github/workflows/test.yml` 增加 windows-latest job，不设 PYTHONUTF8，专门复现 GBK 编码问题 |
+| 按函数/类边界切片（LSP） | 🚧 规划中 | 需 tree-sitter 或 LSP 协议；**这是当前召回的第一瓶颈** |
+| 真值扩到 150+ 条 + holdout | 🚧 规划中 | 现有 45 条只在 demo_target 上，无留出集 |
 | 多模型对比（同一个切片喂 2 个模型取交集） | 🚧 规划中 | 减少漏报 |
 | 实验误报自动统计 + 趋势 | 🚧 规划中 | 需要积累 5+ 次实验数据 |
 | 与 CodeQL 数据库联动（AI 建议的 sink 自动跑 ql） | 💡 可扩展 | 见 Roadmap |
@@ -413,6 +581,10 @@ py -3.11 -m uvicorn app:app --app-dir webapp --host 127.0.0.1 --port 8000
 
 **安全边界**：
 - 强制 `--host 127.0.0.1` 或 `--host localhost`。不要用 `0.0.0.0`，否则 webapp 暴露到所有网卡
+- **扫描根目录白名单**：`/api/scans` 的 target 默认只允许 `demo_target/` 与 `.uploaded/`；
+  要扫描自己的仓库必须显式设置 `AUDIT_ALLOWED_TARGETS=D:\work\repo`（`os.pathsep` 分隔）。
+  这条是为了阻断"任意目录当 target → `/source` 回读任意文件"的链式利用
+- **`/source` 只回读源码/配置扩展名**：拒绝私钥、凭据等任意文件
 - Host header 不在白名单（127.0.0.1 / localhost / *.localhost / testserver）的请求会被拒绝（400）
 - 源码读取以 run_manifest.json 的 target 为唯一根目录，`resolve → relative_to → is_file` 三重校验，拒绝 `..` 穿越、跨盘、符号链接逃逸
 - 错误信息不回显本地绝对路径片段
@@ -423,7 +595,8 @@ py -3.11 -m uvicorn app:app --app-dir webapp --host 127.0.0.1 --port 8000
 - 锁文件优先放在 run 目录；目录不可写时降级到系统临时目录下按 run 路径哈希命名的锁文件；两级都失败返回 503
 - 写回采用临时文件 + `fsync` + `os.replace` 原子替换；并发修改通过 `revision` 校验，不匹配返回 409
 
-**发布边界**：`webapp/` 与 `experiments/` 均为本地开发资产。发布 / 开源时需显式排除 `experiments/runs/`、`webapp/`、`.uploaded/`、`.screenshots/`、`downloads/`、`.ollama_home/`、`.trae/`，避免误带本地实验数据、上传缓存或密钥。
+**发布边界**：`webapp/` 的源码随仓库发布（它是产品的一部分），但它产生的**运行数据**不发布——
+发布 / 开源时需显式排除 `experiments/runs/`、`.uploaded/`、`.screenshots/`、`downloads/`、`.ollama_home/`、`.trae/`、`.memsearch/`，避免误带本地实验数据、上传缓存或密钥。
 
 **实验产物归档**：`experiments/runs/` 已加入 `.gitignore`，只保留在本地。建议按版本或日期把需要留档的 run 打包到 `experiments/archive/` 后再删除原目录；发布或迁移前先清理 `experiments/runs/`，避免历史 raw 输出（可能含源码片段）和无关大文件被一并带走。
 
@@ -435,8 +608,14 @@ py -3.11 -m uvicorn app:app --app-dir webapp --host 127.0.0.1 --port 8000
 - ❌ 不要让 AI 输出"确认存在 XX 漏洞"的结论
 - ❌ 不要把 `.env`、API Key、真实 Token 提交到仓库
 - ❌ 不要在实验日志里粘贴完整密钥或生产数据库连接串
+- ❌ **不要把 prompt 示例写成被测代码**：few-shot 里出现 demo 的变量名/字面量/文件名，模型照抄
+  就能得分，benchmark 立刻失真。`pytest tests/test_prompt_hygiene.py` 会拦住这种改动。
+- ❌ **不要在真值源码里写答案注释**（`# ⚠️ 故意 SQL 拼接`、`// --- command_injection ---`）。
+  需要标注就外置到独立 label 文件；注释留在代码里等于把答案递给模型。
+- ❌ **不要在没跑确定性基线的情况下宣称"AI 更强"**：先 `--with-baseline`，再谈模型价值。
 - ✅ 实验日志只记录结论和统计，原始输出放 `runs/` 下被 `.gitignore` 忽略
 - ✅ 每次改 prompt 后先小样本（5-10 个切片）验证再全量跑
+- ✅ 比较两个版本时看**区间与配对差**，不要用两个 F1 点值差几个百分点下结论（45 条真值的 CI 约 ±16pp）
 
 ---
 

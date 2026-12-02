@@ -211,11 +211,11 @@ def test_review_state_machine_and_schema(tmp_path, monkeypatch):
     assert [h["to"] for h in rec["history"]] == ["false_positive", "confirmed", "fixed"]
     assert rec["finding_snapshot"]["snippet_sha256"]
 
-    # 不落本地绝对路径，也不复制源码原文
+    # 不落本地绝对路径，也不复制源码原文；但要保留相对文件名（否则复核会跨文件串味）
     raw = (run_dir / "reviews.json").read_text(encoding="utf-8")
     assert str(tmp_path).lower() not in raw.lower()
     assert "msg = eval(args)" not in raw
-    assert rec["finding_snapshot"]["file"] == ""  # 测试用绝对路径，规范化后置空
+    assert rec["finding_snapshot"]["file"] == "a.py"
 
     # 乐观并发：过期 revision 被拒绝
     assert client.put(url, json={"status": "confirmed",
@@ -255,7 +255,9 @@ def test_review_stats_and_partition_export(tmp_path, monkeypatch):
     assert stats["rates"]["false_positive_rate"] == 0.0
     assert stats["rates"]["coverage"] == 1.0
     assert stats["by_category"]["command_injection"]["confirmed"] == 1
-    assert "(未知文件)" in stats["by_file"]
+    # 文件维度必须相对化后仍保留：历史 bug 是绝对路径被清空、全部塌进"(未知文件)"一个桶
+    assert "a.py" in stats["by_file"]
+    assert "(未知文件)" not in stats["by_file"]
     assert str(tmp_path).lower() not in json.dumps(stats, ensure_ascii=False).lower()
 
     resp = client.post("/api/runs/run_a/export-reviewed")
@@ -301,7 +303,7 @@ def test_source_read_and_traversal_protection(tmp_path, monkeypatch):
                     .read_text(encoding="utf-8"))["target"]) / "a.py"
 
     ok = client.get("/api/runs/run_a/source",
-                    params={"path": str(src_file), "line": 2, "context": 1})
+                    params={"path": "a.py", "line": 2, "context": 1})
     assert ok.status_code == 200
     body = ok.json()
     assert body["focus_line"] == 2
@@ -312,6 +314,13 @@ def test_source_read_and_traversal_protection(tmp_path, monkeypatch):
     rel = client.get("/api/runs/run_a/source", params={"path": "a.py", "line": 2})
     assert rel.status_code == 200
 
+    # 绝对路径一律拒绝：形状校验必须在 resolve 之前。
+    # 否则 Windows 上 `\\attacker\share\x.py` 会在"越界判断"之前真的发起 SMB 连接，
+    # 把本机 NetNTLM 认证送出去。
+    for bad in [str(src_file), "C:/Windows/win.ini", "\\\\attacker\\share\\x.py", "/etc/passwd"]:
+        resp = client.get("/api/runs/run_a/source", params={"path": bad, "line": 1})
+        assert resp.status_code == 403, bad
+
     for bad in ["../outside.py", "..\\..\\etc", str(tmp_path / "secret.txt")]:
         (tmp_path / "secret.txt").write_text("x", encoding="utf-8")
         resp = client.get("/api/runs/run_a/source", params={"path": bad, "line": 1})
@@ -321,6 +330,120 @@ def test_source_read_and_traversal_protection(tmp_path, monkeypatch):
     (run_dir / "run_manifest.json").write_text("{}", encoding="utf-8")
     assert client.get("/api/runs/run_a/source",
                       params={"path": "a.py", "line": 1}).status_code == 403
+
+
+def test_finding_ids_keep_file_dimension_for_absolute_paths(tmp_path, monkeypatch):
+    """回归：run_all 总是传绝对 target，切片里的 file 也是绝对路径。
+
+    历史 bug：`_canonical_file` 见到盘符就返回空串 → 21 条 finding 的 file 维度
+    全被清空 → 不同文件里的相同片段共用同一个 review ID（复核串味），
+    "按文件"统计退化成一行。入口相对化后 ID 必须重新带上文件维度。
+    """
+    monkeypatch.setattr(webapp, "RUNS_DIR", tmp_path)
+    src = tmp_path / "src"
+    src.mkdir(parents=True)
+    (src / "a.py").write_text("msg = eval(args)\n", encoding="utf-8")
+    (src / "b.py").write_text("msg = eval(args)\n", encoding="utf-8")
+    run_dir = tmp_path / "run_ids"
+    run_dir.mkdir()
+    same_snippet = "msg = eval(args)"
+    summary = {
+        "stats": {"total_chunks": 2, "unique_findings_count": 2, "categories": {}},
+        "findings_by_category": {
+            "command_injection": [
+                {"category": "command_injection", "snippet": same_snippet,
+                 "line_hint": 1, "snippet_verified": True, "snippet_line": 1,
+                 "_chunk_meta": {"file": str(src / "a.py"), "line_start": 1, "line_end": 1},
+                 "_abs_line": 1},
+                {"category": "command_injection", "snippet": same_snippet,
+                 "line_hint": 1, "snippet_verified": True, "snippet_line": 1,
+                 "_chunk_meta": {"file": str(src / "b.py"), "line_start": 1, "line_end": 1},
+                 "_abs_line": 1},
+            ]
+        },
+        "quarantined_findings": [],
+        "example_copy_findings": [],
+    }
+    (run_dir / "findings_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+    (run_dir / "run_manifest.json").write_text(json.dumps(
+        {"target": str(src), "status": "ok"}, ensure_ascii=False), encoding="utf-8")
+
+    data = client.get("/api/runs/run_ids/findings").json()
+    assert data["total"] == 2
+    ids = {item["id"] for item in data["items"]}
+    files = {item["file"] for item in data["items"]}
+    assert len(ids) == 2, "同一片段在不同文件里必须得到不同复核 ID"
+    assert files == {"a.py", "b.py"}, f"file 应相对化到 target，实际 {files}"
+    assert all(not str(f).startswith(("D:", "C:")) for f in files)
+
+
+def test_upload_streaming_size_limit(tmp_path, monkeypatch):
+    """上传必须分块累计限流，不能读完整再比较长度。"""
+
+    class _FakeUpload:
+        def __init__(self, data: bytes, filename: str):
+            self._data = data
+            self.filename = filename
+            self._pos = 0
+
+        async def read(self, n: int = -1) -> bytes:
+            piece = self._data[self._pos:self._pos + n] if n and n > 0 else self._data[self._pos:]
+            self._pos += len(piece)
+            return piece
+
+    import asyncio
+
+    monkeypatch.setattr(webapp, "_MAX_UPLOAD_BYTES", 4)
+    with pytest.raises(webapp.HTTPException) as exc:
+        asyncio.run(webapp._read_uploaded(_FakeUpload(b"0123456789", "x.py")))
+    assert exc.value.status_code == 413
+    # 非法扩展名在读 body 之前就拒绝
+    with pytest.raises(webapp.HTTPException) as exc2:
+        asyncio.run(webapp._read_uploaded(_FakeUpload(b"x", "x.exe")))
+    assert exc2.value.status_code == 400
+
+
+def test_scan_target_outside_whitelist_is_rejected(tmp_path):
+    """`/api/scans` 的 target 决定 `/source` 能读哪棵目录树，所以必须白名单化。
+
+    历史缺陷（尽调 C-1）：任意本地目录都能当 target，随后 `/source?path=id_rsa`
+    就能把私钥读出来——两个请求即可完成。
+    """
+    outside = tmp_path / "someone_else_repo"
+    outside.mkdir()
+    (outside / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+    resp = client.post("/api/scans", json={
+        "target": str(outside), "provider": "mock",
+        "prompt": "code_audit_v5f", "skip_benchmark": True,
+    })
+    assert resp.status_code == 400
+    assert "AUDIT_ALLOWED_TARGETS" in resp.json()["detail"]
+
+
+def test_allowed_targets_env_extends_whitelist(tmp_path, monkeypatch):
+    outside = tmp_path / "explicit_repo"
+    outside.mkdir()
+    monkeypatch.setenv("AUDIT_ALLOWED_TARGETS", str(outside))
+    roots = webapp._allowed_target_roots()
+    assert outside.resolve() in roots
+
+
+def test_source_read_rejects_non_source_files(tmp_path, monkeypatch):
+    """/source 只用于回读源码，不能退化成通用文件浏览器。"""
+    monkeypatch.setattr(webapp, "RUNS_DIR", tmp_path)
+    run_dir = _make_run(tmp_path)
+    target = Path(json.loads((run_dir / "run_manifest.json")
+                             .read_text(encoding="utf-8"))["target"])
+    (target / "id_rsa").write_text("-----BEGIN PRIVATE KEY-----\n", encoding="utf-8")
+
+    resp = client.get("/api/runs/run_a/source", params={"path": "id_rsa", "line": 1})
+    assert resp.status_code == 400
+    assert "不作为源码展示" in resp.json()["detail"]
+    # 正常源码仍然可读
+    assert client.get("/api/runs/run_a/source",
+                      params={"path": "a.py", "line": 1}).status_code == 200
 
 
 @pytest.mark.skipif(not _real_run_available(), reason="真实 CVE 实验产物不存在")

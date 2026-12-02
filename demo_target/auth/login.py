@@ -1,12 +1,12 @@
 """
-auth/login.py —— 故意带可疑点的 demo 文件
-（仅供演示 AI 协查工作流，请勿在真实项目中复制此代码）
+auth/login.py —— 用户登录与会话校验
+（虚构系统的示例代码，不对应任何真实业务）
 """
 
 import sqlite3
 import hashlib
 
-# ⚠️ 故意硬编码密码
+# 数据库账号配置
 DB_PASSWORD = "supersecret123"
 API_ENDPOINT = "http://api.old-system.local/auth"
 
@@ -16,7 +16,7 @@ def verify_user(username: str, user_input: str) -> bool:
     conn = sqlite3.connect("app.db")
     cursor = conn.cursor()
 
-    # ⚠️ 故意 SQL 拼接（mock 规则会命中）
+# 按用户名查询
     query = "SELECT password FROM users WHERE name = '" + username + "'"
     cursor.execute(query)
     row = cursor.fetchone()
@@ -25,7 +25,7 @@ def verify_user(username: str, user_input: str) -> bool:
         return False
 
     stored_pw = row[0]
-    # ⚠️ 故意用 MD5（mock 规则会命中）
+# 口令摘要
     hashed_input = hashlib.md5(user_input.encode()).hexdigest()
     return hashed_input == stored_pw
 
@@ -35,7 +35,7 @@ def create_user(username: str, password: str) -> None:
     conn = sqlite3.connect("app.db")
     cursor = conn.cursor()
 
-    # ⚠️ 故意 INSERT 拼接
+# 写入新用户
     sql = "INSERT INTO users (name, password) VALUES ('" + username + "', '" + password + "')"
     cursor.execute(sql)
     conn.commit()

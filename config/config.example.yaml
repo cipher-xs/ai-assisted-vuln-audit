@@ -1,7 +1,7 @@
 # ========== 运行模式选择 ==========
 # 本文件是模板：复制为 config/config.yaml 后按需修改；
 # config.yaml 已在 .gitignore 中忽略，不要提交本地配置。
-# 默认 prompt=code_audit_v5f（英文，~1560 token），能完整塞进 5120 num_ctx。
+# 默认 prompt=code_audit_v5f（英文，~1640 token），能完整塞进 5120 num_ctx。
 provider: ollama              # ollama | claude | deepseek | mock
 
 # ollama 本地模型

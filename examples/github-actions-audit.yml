@@ -1,0 +1,45 @@
+# 示例：把审计结果作为 SARIF 上传到 GitHub Code Scanning。
+#
+# 复制到目标仓库的 .github/workflows/ 下即可。注意：
+# - mock provider 只验证链路，不放真漏洞结论；真实扫描请换 ollama（自托管 runner）
+#   或 deepseek/claude（需要仓库 secret，且源码会离开 CI 环境，先确认合规）。
+# - 上传 SARIF 需要 security-events: write 权限。
+name: ai-source-audit
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Audit (mock pipeline check)
+        run: |
+          audit-pipeline --target . --provider mock --skip-benchmark -o out
+
+      - name: Show top findings (human-readable)
+        run: head -n 60 out/findings_report.md || true
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: out/findings.sarif
+          category: ai-source-audit
