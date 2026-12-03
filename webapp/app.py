@@ -461,6 +461,71 @@ def _iter_findings(summary: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _baseline_items(run_dir: Path) -> list[dict[str, Any]] | None:
+    """读取确定性基线结果（baseline_results.jsonl），与模型结果同构。
+
+    文件不存在时返回 None（表示"没跑过基线"，而不是"0 条"）。
+    """
+    path = run_dir / "baseline_results.jsonl"
+    if not path.exists():
+        return None
+    root = _run_target_root(run_dir)
+    # 上传目录在成功扫描后会被清理，root 可能已不存在；此时按 manifest.target 前缀做字符串相对化
+    raw_target = str((_manifest(run_dir) or {}).get("target") or "").replace("\\", "/").rstrip("/")
+    items: list[dict[str, Any]] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not row.get("success"):
+                continue
+            meta = row.get("chunk_meta") or {}
+            raw_file = str(meta.get("file") or "").replace("\\", "/")
+            if raw_file:
+                if root:
+                    rel_file = _relativize_file(raw_file, root)
+                elif raw_target and raw_file.startswith(raw_target + "/"):
+                    rel_file = raw_file[len(raw_target) + 1:]
+                else:
+                    rel_file = raw_file.rsplit("/", 1)[-1]
+                meta = {**meta, "file": rel_file}
+            for finding in (row.get("parsed") or {}).get("findings") or []:
+                item = dict(finding)
+                item["_chunk_meta"] = meta
+                item["_source"] = "baseline"
+                if item.get("snippet_verified") is False:
+                    item["_group"] = "quarantined"
+                else:
+                    item["_group"] = "unique"
+                items.append(item)
+    # 切片重叠会产生同一处标记的副本：按 (文件, 绝对行, 类别) 去重
+    seen = set()
+    deduped = []
+    for item in items:
+        key = (str((item.get("_chunk_meta") or {}).get("file")),
+               item.get("snippet_line"), item.get("category"), item.get("_group"))
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(item)
+    return deduped
+
+
+def _source_counts(run_dir: Path, summary: dict[str, Any]) -> dict[str, Any]:
+    """模型 / 规则两条通道的独有可疑点数量；baseline=None 表示没跑过基线。"""
+    baseline = _baseline_items(run_dir)
+    return {
+        "model": (summary.get("stats") or {}).get("unique_findings_count") or 0,
+        "baseline": None if baseline is None
+        else sum(1 for f in baseline if f.get("_group") == "unique"),
+    }
+
+
 def _finding_view(f: dict[str, Any], reviews: dict[str, Any],
                   evidence_version: str | None = None) -> dict[str, Any]:
     meta = f.get("_chunk_meta") or {}
@@ -914,6 +979,7 @@ def run_detail(name: str) -> dict[str, Any]:
         "source_unavailable_reason": source_reason,
         "status": detail_status,
         "error": detail_error,
+        "sources": _source_counts(run_dir, summary),
         "benchmark": _read_benchmark(run_dir),
     }
 
@@ -921,6 +987,7 @@ def run_detail(name: str) -> dict[str, Any]:
 @app.get("/api/runs/{name}/findings")
 def run_findings(
     name: str,
+    source: str = "model",
     category: str | None = None,
     cwe: str | None = None,
     file: str | None = None,
@@ -936,8 +1003,19 @@ def run_findings(
     review_doc = _load_reviews_doc(run_dir, summary)
     reviews = review_doc.get("reviews") or {}
     evidence_version = review_doc.get("evidence_version") or _evidence_version(summary)
-    items = [_finding_view(f, reviews, evidence_version)
-             for f in _iter_findings(summary)]
+    source_used = (source or "model").lower()
+    if source_used not in ("model", "baseline"):
+        raise HTTPException(status_code=400, detail="source 只能是 model 或 baseline")
+    if source_used == "baseline":
+        baseline_items = _baseline_items(run_dir)
+        if baseline_items is None:
+            raise HTTPException(
+                status_code=404,
+                detail="该 run 没有基线结果：先运行 scripts/run_baseline.py 生成 baseline_results.jsonl")
+        items = [_finding_view(f, reviews, evidence_version) for f in baseline_items]
+    else:
+        items = [_finding_view(f, reviews, evidence_version)
+                 for f in _iter_findings(summary)]
     wanted_status = status or verdict
     if group == "quarantine":
         wanted_groups = {"quarantined", "example_copy"}
@@ -982,7 +1060,7 @@ def run_findings(
 
     matched = [i for i in items if match(i)]
     matched.sort(key=sort_key)
-    return {"total": len(matched), "items": matched,
+    return {"total": len(matched), "items": matched, "source": source_used,
             "sort": sort if sort in _SORT_POLICIES else "priority"}
 
 

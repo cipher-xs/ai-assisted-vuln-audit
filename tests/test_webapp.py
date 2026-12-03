@@ -814,3 +814,62 @@ def test_run_detail_exposes_failure_reason(tmp_path, monkeypatch):
     assert detail["status"] == "failed"
     assert "Ollama 预检失败" in detail["error"]
     assert detail["manifest"]["status"] == "failed"
+
+
+def test_findings_baseline_source_and_comparison(tmp_path, monkeypatch):
+    """模型 / 规则双通道：source 切换、计数对比、非法来源报错。"""
+    monkeypatch.setattr(webapp, "RUNS_DIR", tmp_path)
+    run_dir = _make_run(tmp_path)
+    baseline = [{
+        "success": True,
+        "chunk_meta": {"file": "a.py", "line_start": 1, "line_end": 10},
+        "parsed": {"findings": [{
+            "category": "command_injection", "snippet": "msg = eval(args)",
+            "line_hint": 2, "snippet_verified": True, "snippet_line": 2,
+        }]},
+    }]
+    (run_dir / "baseline_results.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in baseline) + "\n", encoding="utf-8")
+
+    data = client.get("/api/runs/run_a/findings", params={"source": "baseline"}).json()
+    assert data["source"] == "baseline"
+    assert data["total"] == 1
+    # 基线结果里的绝对路径必须相对化，否则源码定位会被 403
+    assert data["items"][0]["file"] == "a.py", data["items"][0]["file"]
+    assert client.get("/api/runs/run_a/findings").json()["source"] == "model"
+    detail = client.get("/api/runs/run_a").json()
+    assert detail["sources"] == {"model": 1, "baseline": 1}
+    assert client.get("/api/runs/run_a/findings",
+                      params={"source": "bogus"}).status_code == 400
+
+
+def test_findings_baseline_missing_is_404_not_empty(tmp_path, monkeypatch):
+    """没跑过基线时必须明确报 404，不能伪装成"0 条"。"""
+    monkeypatch.setattr(webapp, "RUNS_DIR", tmp_path)
+    _make_run(tmp_path)
+    assert client.get("/api/runs/run_a/findings",
+                      params={"source": "baseline"}).status_code == 404
+    assert client.get("/api/runs/run_a").json()["sources"]["baseline"] is None
+
+
+def test_baseline_path_fallback_after_upload_cleanup(tmp_path, monkeypatch):
+    """上传目录被清理后（root 不存在），基线结果仍须显示为相对文件名。"""
+    monkeypatch.setattr(webapp, "RUNS_DIR", tmp_path)
+    run_dir = _make_run(tmp_path)
+    target = Path(json.loads((run_dir / "run_manifest.json")
+                             .read_text(encoding="utf-8"))["target"])
+    baseline = [{
+        "success": True,
+        "chunk_meta": {"file": str(target / "deep" / "x.py"), "line_start": 1, "line_end": 5},
+        "parsed": {"findings": [{
+            "category": "command_injection", "snippet": "msg = eval(args)",
+            "line_hint": 2, "snippet_verified": True, "snippet_line": 2,
+        }]},
+    }]
+    (run_dir / "baseline_results.jsonl").write_text(
+        json.dumps(baseline[0], ensure_ascii=False), encoding="utf-8")
+    import shutil
+    shutil.rmtree(target, ignore_errors=True)
+
+    items = client.get("/api/runs/run_a/findings", params={"source": "baseline"}).json()["items"]
+    assert items[0]["file"] == "deep/x.py", items[0]["file"]

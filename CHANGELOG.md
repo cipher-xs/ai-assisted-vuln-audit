@@ -22,6 +22,9 @@
   加负例无效。`run_triage` 在判定分布单一时打印 `[WARN] 没有区分度`。
 - **研判通道决策记录** `docs/studies/triage-decision/`：扩到 21 条（6 真 / 15 良），13B 良性 no 率 0/15、
   AUC=0.5，按预注册阈值**关闭当门槛**，只保留为调试工具；附标签与评估脚本。
+- **Webapp 模型/规则双视图**：`GET /api/runs/{name}/findings?source=baseline` 读取
+  `baseline_results.jsonl`；运行详情返回 `sources.{model,baseline}`，两者不一致时页面直接提示。
+  没跑过基线时明确 404，不伪装成 0 条。
 - **轻量污点分析** `scripts/taint.py`：整文件数据流，把每条规则 lead 标成
   `reachable` / `config` / `sanitized` / `constant` / `unknown`，并给出来源与传播路径。
   真实仓库 81 条 leads 上：32 reachable / 2 config / 47 unknown。

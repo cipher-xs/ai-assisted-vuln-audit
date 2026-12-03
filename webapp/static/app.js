@@ -278,10 +278,12 @@ async function selectRun(name) {
     state.current = detail;
     state.quality = null;
     state.selected = null;
+    state.source = 'model';
     $('empty-state').classList.add('hidden');
     $('run-view').classList.remove('hidden');
     $('run-name').textContent = name;
     renderRunHeader(detail);
+    renderSourceSwitch(detail);
     renderStats(detail.stats || {});
     renderBenchmark(detail.benchmark);
     buildCategoryFilter(detail.stats || {});
@@ -295,6 +297,33 @@ async function selectRun(name) {
   } catch (e) {
     toast(`加载失败：${e.message}`);
   }
+}
+
+/* ---------- 结果来源切换：模型 / 确定性规则 ---------- */
+function renderSourceSwitch(detail) {
+  const box = $('source-switch');
+  const sources = (detail && detail.sources) || {};
+  if (sources.baseline == null) {
+    box.classList.add('hidden');
+    box.replaceChildren();
+    return;
+  }
+  box.classList.remove('hidden');
+  const make = (key, label, count) => h('button', {
+    type: 'button',
+    class: 'btn ghost' + (state.source === key ? ' active' : ''),
+    style: state.source === key ? 'font-weight:600' : '',
+    onclick: () => {
+      if (state.source === key) return;
+      state.source = key;
+      renderSourceSwitch(state.current);
+      loadFindings(true);
+    },
+  }, `${label} ${count ?? 0}`);
+  box.replaceChildren(
+    make('model', '模型', sources.model),
+    make('baseline', '规则', sources.baseline),
+  );
 }
 
 function renderRunHeader(detail) {
@@ -320,6 +349,16 @@ function renderRunHeader(detail) {
     // "ok + 0 条"很容易被读成"没漏洞"，实际是模型一片都没看
     rows.push(h('div', { style: 'color:#fbbf24' },
       `⚠ 本次 0 个切片送模型（${prescreened} 个切片被预筛跳过），结果不代表代码安全，请检查预筛规则或改用确定性基线。`));
+  }
+  const sources = detail.sources || {};
+  if (sources.baseline != null) {
+    const base = sources.baseline ?? 0;
+    const model = sources.model ?? 0;
+    const text = `两条通道：模型 ${model} 条 · 规则 ${base} 条`;
+    rows.push(h('div', { style: base > model ? 'color:#fbbf24' : 'color:#9ca3af' },
+      base > model
+        ? `⚠ ${text}——规则命中更多，请切到「规则」视图并人工核验（模型视图不代表无漏洞）`
+        : text));
   }
   $('run-meta').replaceChildren(...rows);
   renderRunChips();
@@ -544,7 +583,7 @@ async function loadFindings(showSkeleton = false) {
   if (showSkeleton) renderFindingsSkeleton();
   const params = currentFilters();
   try {
-    const data = await api(`/api/runs/${encodeURIComponent(state.current.name)}/findings?${params}`);
+    const data = await api(`/api/runs/${encodeURIComponent(state.current.name)}/findings?${params}&source=${state.source || 'model'}`);
     let items = data.items || [];
     // 关键词在本地过滤（不新增 API 参数）：命中 ID/类别/CWE/文件/理由/snippet
     const keyword = $('f-q').value.trim().toLowerCase();
