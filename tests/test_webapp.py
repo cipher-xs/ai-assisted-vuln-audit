@@ -941,3 +941,10 @@ def test_source_retention_for_upload_and_expired(tmp_path, monkeypatch):
     shutil.rmtree(upload_dir)
     detail = client.get("/api/runs/web_retention").json()
     assert detail["source_retention"]["expired"] is True
+
+
+def test_static_assets_are_revalidated():
+    """前端更新后不能被浏览器旧缓存盖住：静态资源必须 no-cache。"""
+    resp = client.get("/static/app.js")
+    assert resp.status_code == 200
+    assert "no-cache" in resp.headers.get("Cache-Control", "")
