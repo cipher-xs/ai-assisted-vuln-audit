@@ -32,8 +32,8 @@ JAVA/petclinic : rounds=2 propagated=4  analyses=80  | seeded funcs 22  | findin
   同文件多个 handler 不再共享 w/r。
 - **rounds=5 不是缺陷**：用 `rounds=10` 复跑仍在第 5 轮停止（第 5 轮已无新增），属正常收敛。
 
-仍未解决：Java 类级注解（`@Controller`）仍把后续方法都当入口（行级拿不到类边界）；
-Go 方法接收者不区分类型。这两条写在 `interproc.py` docstring 的已知限制里。
+仍未解决：Go 方法接收者不区分类型（Java 类级注解的粘性已在 2026-12-03 的 v2 收到类体内，
+见 `go-java-holdout/notes.md` 的"修复复测"一节）。这两条写在 `interproc.py` docstring 的已知限制里。
 
 ## 修复前的实现缺陷（按影响排序）
 

@@ -31,11 +31,29 @@ print(idx.seeds_for("context.go", "URLParam"))   # {"r": reachable, "key": reach
 
 ## 命中 / 失配归因（实测，不是推测）
 
-- **Java 11 条 reachable 命中里只有 4 条是真正的按位传播**（GJ-001~004，`PetController.updatePetDetails` → `setName/setBirthDate/setType/addPet`）；另 7 条（GJ-005~011）是 `@Controller` 类级注解把**同文件后续方法全部当入口**，callee 自己已是入口，与传播无关。这是 over-approximation，不是能力。
+- **Java 11 条 reachable 命中里只有 4 条是真正的按位传播**（GJ-001~004，`PetController.updatePetDetails` → `setName/setBirthDate/setType/addPet`）；另 7 条（GJ-005~011）是 `@Controller` 类级注解把**同类体内的方法全部当入口**（v2 已把范围收到类体，见下节），callee 自己已是入口，与传播无关。这是 over-approximation，不是能力。
 - **Java 4 条应可达却 unknown**：多行方法签名被截断。`findPet`/`processNewVisitForm`（首行无 `)`）根本没有 FuncInfo；`processUpdateOwnerForm` 在 `@PathVariable(...)` 的 `)` 处被截断，`ownerId` 丢失。因此 `Owner.getPet(id)`、`Owner.addVisit(petId/visit)`、`BaseEntity.setId(id)` 全部拿不到种子。
 - **Go 18 条命中全部来自按位传播**（含 2 跳：`RequestLogger→NewLogEntry→GetReqID/GetClientIP`，`routeHTTP→FindRoute→findRoute`）。
 - **Go 4 条应可达却 unknown**：(a) `defer func() {` / `return func(next http.Handler)...` 被 `_GO_JAVA_PARAM_RE` 的 Java 分支误判成"名为 `func` 的方法头"，把外层 handler 的 `w/r` 种子清掉（GJ-025、GJ-028）；(b) `method, ok := methodMap[...]` 多赋值不进入环境 → `method` 形参不可达（GJ-038、GJ-041）。
 - **2 条误报（应为 unknown 却 reachable）**：GJ-047 `URLParam`——自由函数 `URLParam(r, key)` 与方法 `(*Context).URLParam(key)` 同名合并，实参位 0 的 `r` 落到方法的唯一形参 `key`，再经 `URLParamFromCtx(r.Context(), key)` 二次污染；GJ-050 `middleware.WithValue`——与 `context.WithValue(...)` 跨包同名合并（`mux.go:87`）。
+
+## 修复复测（2026-12-03，v2）
+
+复测口径与命令不变（`py -3.11 docs/studies/go-java-holdout/evaluate.py`，自动对比 HEAD）。
+
+| 项 | 修前 | 修后 |
+|---|---|---|
+| reachable 命中 | 35/37 (94.6%) | **37/37 (100%)** |
+| unknown 判对 | 13/13 | **13/13 (100%)** |
+| 误报 | 0 | **0** |
+| 按位传播（path 首段 `via`） | 28/35 | **30/37**（Go 22，Java 8） |
+
+改动只两处：
+
+1. `scripts/taint.py::_line_heuristic` 支持多赋值（`_assign_multi`）：左右个数相同按位置绑定；`a, b := f(x)` 这类多返回值在 RHS 含污点时各左值都记污点；`_` 跳过；逗号-ok 形态（`method, ok := m[key]`、`x.(T)`、`<-ch`）只有左值第一位是值，`ok` 显式**不**标可控。据此 `GJ-038`（`FindRoute.method`）、`GJ-041`（`findRoute.method`）从 `missing` → `reachable`，路径是 `via mux.go:routeHTTP->FindRoute` / `via tree.go:FindRoute->findRoute`，属按位传播而非入口兜底。
+2. `scripts/interproc.py::_collect_java` 用花括号深度跟踪类体（`_strip_block_comments` 先去块注释、`_brace_events` 忽略字符串里的括号；跨行签名被吃掉的行也计数）：类级 `@Controller/@RestController` 的粘性只覆盖该类体，类体闭合（深度回落到开括号之前）即重置，类外/嵌套普通类的方法不再继承粘性。另修掉一处变量复用 bug：方法签名括号配对结果曾覆盖花括号深度 `depth`。
+
+**语义变化说明（无 GT 变动）**：Java 仍 15/15 命中、按位 8 条，没有任何 GT 从命中变漏。被移除的过近似是"**类外/后续其他类**的方法也算入口"——本次语料 50 个 Java 文件里没有 GT 依赖这一点，故 GT 无变化；类体内 7 条（GJ-005~011）仍在，因为它们本来就在各自 `@Controller` 类的类体里，语义上确属类级入口，仍不计入按位传播。新增 4 条回归测试（`tests/test_interproc_langs.py`：Go 多赋值按位/逗号-ok、`_` 与多返回值、Java 类外方法不算入口、类体内方法仍算入口），pytest 223 passed / 3 skipped。
 
 ## 跳过的站点与原因（未写入真值）
 

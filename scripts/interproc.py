@@ -39,9 +39,8 @@
   - Java 方法：`修饰符 返回类型 Name(params)`；签名跨行时从方法头起累计括号
     （忽略字符串）拼齐后再取形参（构造器仍不识别）。入口：`main`、以及注解
     `@GetMapping/@PostMapping/@RequestMapping/@RestController/@Controller/@Path`
-    覆盖的方法。`@RestController/@Controller` 是类级注解，行级拿不到类边界，
-    因此当它出现后，**该文件中后续方法一律视为入口**（偏过近似，宁可多标
-    reachable 也不漏）。
+    覆盖的方法。`@RestController/@Controller` 是类级注解：按花括号深度跟类体，
+    粘性只作用于该类体内部的方法（嵌套的普通类不继承；类外的后续方法不再算入口）。
   - 按位传参的实参求值走 `taint.taint_text()`：去掉字符串字面量后，按标识符
     在当行环境里的污点取值（Go/Java 没有 ast，这是能给出的最强证据）。
 
@@ -118,7 +117,7 @@ _JAVA_ENTRY_ANNOTATIONS = (
     "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping",
     "RequestMapping", "RestController", "Controller", "Path",
 )
-# 类级注解：行级拿不到类边界，出现后本文件后续方法都算入口（过近似）
+# 类级注解：粘性只覆盖被注解的类体（按花括号深度跟类边界），不跨类
 _JAVA_STICKY_ANNOTATIONS = {"restcontroller", "controller"}
 _JAVA_ANNOTATION_RE = re.compile(
     r"@(?P<name>" + "|".join(_JAVA_ENTRY_ANNOTATIONS) + r")\b"
@@ -553,25 +552,124 @@ def _java_param_types(text: str) -> dict[str, str]:
     return types
 
 
+def _strip_block_comments(line: str, in_block: bool) -> tuple[str, bool]:
+    """去掉块注释（`/* ... */`），跨行用返回的 in_block 续传。
+
+    字符串/字符字面量里的 `/*` 不算注释；行注释仍交给 `strip_line_comment`。
+    Java 的类边界要按花括号数，注释里的 `{` / "class X" 不能参与，所以单独做一遍。
+    """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if in_block:
+            if char == "*" and line[i + 1:i + 2] == "/":
+                in_block = False
+                i += 2
+                continue
+            out.append(" ")
+            i += 1
+            continue
+        if quote:
+            out.append(char)
+            if char == "\\":
+                out.append(line[i + 1:i + 2])
+                i += 2
+                continue
+            if char == quote:
+                quote = ""
+            i += 1
+            continue
+        if char in "\"'":
+            quote = char
+            out.append(char)
+            i += 1
+            continue
+        if char == "/" and line[i + 1:i + 2] == "*":
+            in_block = True
+            i += 2
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out), in_block
+
+
+def _brace_events(line: str) -> list[tuple[int, str]]:
+    """一行里（已去注释的）花括号的位置；忽略字符串/字符字面量里的括号。"""
+    events: list[tuple[int, str]] = []
+    quote = ""
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote:
+            if char == "\\":
+                i += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char in "{}":
+            events.append((i, char))
+        i += 1
+    return events
+
+
 def _collect_java(file: str, source: str, index: Index) -> None:
     current = ""
     current_class = ""
     pending_entry = False
-    sticky_entry = False
+    pending_sticky = False     # 已见类级入口注解，等下一个 class 声明绑定
+    class_pending = False      # 已见 class 声明，等它的类体 `{`
+    class_sticky = False       # 这个类体是否类级入口（@Controller/@RestController）
+    class_frames: list[tuple[int, bool]] = []   # (类体开括号后的深度, 是否类级入口)
+    depth = 0
     type_env = index.java_types.setdefault(file, {})
-    lines = source.splitlines()
+    # 统一去注释（块注释跨行续传）：类边界按花括号数，注释里的 `{` 与
+    # `class Xxx` 字样不能参与，否则会把类帧提前弹出/误开。
+    code_lines: list[str] = []
+    in_block = False
+    for raw in source.splitlines():
+        code, in_block = _strip_block_comments(raw, in_block)
+        code_lines.append(strip_line_comment(code))
+
+    def apply_braces(text: str) -> None:
+        nonlocal depth, class_pending
+        for _, brace in _brace_events(text):
+            if brace == "{":
+                depth += 1
+                if class_pending:
+                    # class 声明后的第一个 `{` 才是类体；方法体的 `{` 只加深度
+                    class_frames.append((depth, class_sticky))
+                    class_pending = False
+            else:
+                depth = max(0, depth - 1)
+                while class_frames and depth < class_frames[-1][0]:
+                    class_frames.pop()
+
     i = 0
-    while i < len(lines):
-        line = strip_line_comment(lines[i])
+    while i < len(code_lines):
+        line = code_lines[i]
         lineno = i + 1
         for annotation in _JAVA_ANNOTATION_RE.finditer(line):
             if annotation.group("name").lower() in _JAVA_STICKY_ANNOTATIONS:
-                sticky_entry = True
-            pending_entry = True
+                # 类级注解：粘性只作用于紧随其后的那个类体，不跨类
+                pending_sticky = True
+            else:
+                pending_entry = True
         cls = _JAVA_CLASS_RE.search(line)
         if cls:
             current_class = cls.group("name")
             index.java_classes.add(current_class)
+            class_pending = True
+            class_sticky = pending_sticky
+            pending_sticky = False
+        # 按花括号深度跟踪类体：深度回落到类体开括号之前时出栈。
+        apply_braces(line)
+        # 只有最内层类体是 @Controller/@RestController 类时才是 sticky 入口：
+        # 嵌套的普通类（含类外方法）不继承外层的粘性。
+        sticky_entry = bool(class_frames and class_frames[-1][1])
         declared = _JAVA_TYPE_DECL_RE.match(line)
         if declared:
             type_env[declared.group("name")] = declared.group("type")
@@ -583,11 +681,14 @@ def _collect_java(file: str, source: str, index: Index) -> None:
             continue
         open_index = header.end() - 1
         joined = line
-        depth, close = _paren_scan(joined, open_index)
-        while depth > 0 and i + 1 < len(lines):
+        paren_depth, close = _paren_scan(joined, open_index)
+        while paren_depth > 0 and i + 1 < len(code_lines):
             i += 1
-            joined += " " + strip_line_comment(lines[i]).strip()
-            depth, close = _paren_scan(joined, open_index)
+            # 跨行签名被吃掉的这些行里的 `{`/`}` 也要计数：方法的 `{` 丢了会让
+            # 后面的 `}` 把类帧提前弹出（class 边界就失效了）。
+            apply_braces(code_lines[i])
+            joined += " " + code_lines[i].strip()
+            paren_depth, close = _paren_scan(joined, open_index)
         params_text = (joined[open_index + 1:close] if close >= 0
                        else joined[open_index + 1:])
         params = param_names(params_text, "java")

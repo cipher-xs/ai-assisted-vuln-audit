@@ -429,3 +429,135 @@ def test_analyses_stay_per_file_per_round_for_go_and_java():
     stats = interproc.propagate(index)
     assert stats["analyses"] <= len(files) * stats["rounds"]
     assert stats["analyses"] <= len(files) * 5
+
+
+# ---------------------------------------------------------------------------
+# 回归：Go 多赋值按位置绑定（逗号-ok 的 ok 不算可控）
+# ---------------------------------------------------------------------------
+GO_MULTI_ASSIGN = '''package main
+
+import (
+	"net/http"
+	"os"
+)
+
+func routeHTTP(w http.ResponseWriter, r *http.Request) {
+	method, ok := methodMap[r.Method]
+	if !ok {
+		return
+	}
+	handle(method, ok)
+	os.Open(method)
+}
+
+func handle(method string, ok bool) {
+	os.Open(method)
+}
+'''
+
+
+def test_go_multi_assign_binds_value_but_not_comma_ok_flag():
+    """`method, ok := methodMap[key]`：method 进环境，ok 不能跟着变可控。"""
+    index = _index({"mux.go": GO_MULTI_ASSIGN})
+    seeds = index.seeds_for("mux.go", "handle")
+    assert seeds.get("method") and seeds["method"].state == "reachable", seeds
+    # 逗号-ok 的第二位是布尔标志，不是可控数据
+    assert "ok" not in seeds or seeds["ok"].state != "reachable", seeds
+    # 行内环境：method 可控 → 同文件 sink 判 reachable
+    assert _sink_state(GO_MULTI_ASSIGN, "mux.go", index, "os.Open(method)", "go") == "reachable"
+
+    analyzer = taint.analyze(GO_MULTI_ASSIGN, "go", file="mux.go", seeds_for=index)
+    ok_line = next(i for i, line in enumerate(GO_MULTI_ASSIGN.splitlines(), 1)
+                   if "func handle" in line)
+    assert analyzer.state_at(ok_line, "ok").state != "reachable"
+
+
+def test_go_multi_assign_skips_blank_and_spreads_multi_return():
+    """`_` 不进环境；多返回值解析不到位次时，RHS 含污点则各左值都算污点。"""
+    source = '''package main
+
+import "os"
+
+func read(userPath string) {
+	_, err := os.Open(userPath)
+	a, b := lookup(userPath)
+	os.Open(a)
+	os.Open(b)
+	os.Open(err)
+}
+'''
+    analyzer = taint.analyze(source, "go")
+    lines = source.splitlines()
+    for name, expected in (("os.Open(a)", "reachable"), ("os.Open(b)", "reachable")):
+        lineno = next(i for i, line in enumerate(lines, 1) if name in line)
+        verdict = taint.classify_sink_line(analyzer, lineno, lines[lineno - 1])
+        assert verdict["state"] == expected, (name, verdict)
+    err_line = next(i for i, line in enumerate(lines, 1) if "os.Open(err)" in line)
+    # `_` 被跳过；err 由多返回值整体下发时也带污点（保守），但至少 `_` 没进环境
+    assert analyzer.state_at(err_line, "_").state != "reachable"
+
+
+# ---------------------------------------------------------------------------
+# 回归：Java 类级 @Controller 的粘性只覆盖该类体
+# ---------------------------------------------------------------------------
+JAVA_TWO_CLASSES = '''package demo;
+
+import java.io.FileInputStream;
+
+@RestController
+public class ApiController {
+    private final String brace = "}";
+
+    @GetMapping("/read")
+    public void handler(HttpServletRequest req) {
+        service(req.getParameter("p"));
+    }
+
+    private void localHelper(String path) throws Exception {
+        new FileInputStream(path);
+    }
+}
+
+/* 类外注释里的假声明：class Ghost {
+   public void compute(String path) {} }
+*/
+class PlainUtil {
+    public void compute(String path) throws Exception {
+        new File(path);
+    }
+}
+'''
+
+JAVA_TWO_CLASSES_SERVICE = '''package demo;
+
+public class FileService {
+    public void service(String path) throws Exception {
+        new FileInputStream(path);
+    }
+}
+'''
+
+
+def test_java_sticky_entry_stops_at_class_boundary():
+    """`@Controller` 只让本类体内的方法成为入口，类外方法必须回到普通 helper。"""
+    index = _index({"TwoClasses.java": JAVA_TWO_CLASSES,
+                    "FileService.java": JAVA_TWO_CLASSES_SERVICE})
+    functions = {info.name: info for info in index.functions.get("compute", [])}
+    assert functions and functions["compute"].is_entry is False
+    assert index.seeds_for("TwoClasses.java", "compute") == {}
+    assert _sink_state(JAVA_TWO_CLASSES, "TwoClasses.java", index,
+                       "new File(path)", "java") == "unknown"
+
+
+def test_java_sticky_entry_covers_methods_inside_the_controller_class():
+    """类体内的方法（含字符串里出现 `}`）仍算入口，不被花括号误判打断。"""
+    index = _index({"TwoClasses.java": JAVA_TWO_CLASSES})
+    helper = index.functions["localHelper"][0]
+    assert helper.is_entry is True
+    assert index.seeds_for("TwoClasses.java", "localHelper")["path"].state == "reachable"
+    # handler 的实参按位传到 service
+    service_index = _index({"TwoClasses.java": JAVA_TWO_CLASSES,
+                            "FileService.java": JAVA_TWO_CLASSES_SERVICE})
+    seeds = service_index.seeds_for("FileService.java", "service")
+    assert seeds["path"].state == "reachable"
+    assert "via TwoClasses.java:handler->service" in seeds["path"].path[0]

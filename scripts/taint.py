@@ -304,7 +304,12 @@ _GO_HTTP_HANDLER_RE = re.compile(
     r"\bfunc\s*\(\s*(?P<w>[A-Za-z_]\w*)\s+http\.ResponseWriter\s*,"
     r"\s*(?P<r>[A-Za-z_]\w*)\s+\*?\s*http\.Request\s*\)"
 )
-_ASSIGN_RE = re.compile(r"^\s*(?:let|var|const)?\s*(?P<name>[A-Za-z_]\w*)\s*(?::=|=)\s*(?P<expr>.+)$")
+# 赋值：`name = expr` / `name := expr`，以及 Go 一类的多赋值 `a, b := expr`。
+# 多赋值的左值只收标识符列表：`a[0], b = ...` 这类下标左值行级不跟踪（宁可不猜）。
+_ASSIGN_RE = re.compile(
+    r"^\s*(?:let|var|const)?\s*(?P<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)"
+    r"\s*(?::=|=)\s*(?P<expr>.+)$"
+)
 _STRING_LITERAL_RE = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`[^`]*`", re.S)
 _ANNOTATION_SRC = r"@[A-Za-z_]\w*(?:\s*\([^)]*\))?"
 
@@ -456,6 +461,60 @@ def _java_head_name(head: str) -> str:
     return name if re.fullmatch(r"[A-Za-z_]\w*", name or "") else ""
 
 
+def _is_comma_ok_expr(expr: str) -> bool:
+    """右值是否"逗号-ok"形态（map/切片索引、类型断言、通道接收）。
+
+    这类右值只产出一个值，多赋值里的第二位是 ok 布尔，不是可控数据：
+    `method, ok := methodMap[key]` 中 `ok` 不能跟 `method` 一起标成可控。
+    """
+    text = (expr or "").strip().rstrip(";").strip()
+    if not text:
+        return False
+    if text.startswith("<-"):
+        return True
+    if re.search(r"\.\s*\(\s*[^()]*\)\s*$", text):
+        return True
+    return text.endswith("]") and "[" in text
+
+
+def _assign_expr(env: dict[str, Taint], name: str, expr: str) -> None:
+    """把单个 `name = expr` 的求值结果写进环境（`name == "_"` 时跳过）。"""
+    if not name or name == "_":
+        return
+    if _SANITIZER_RE.search(expr):
+        env[name] = Taint("sanitized", f"sanitized:{name}")
+        return
+    matched = next((key for key in env if re.search(rf"\b{re.escape(key)}\b", expr)), None)
+    if matched:
+        env[name] = env[matched].extend(f"assign:{name}")
+    elif any(prefix in expr for prefix in _SOURCE_ATTRS) or _SOURCE_NAME_RE.search(expr):
+        env[name] = Taint("reachable", f"expr:{expr[:40]}")
+    else:
+        env.pop(name, None)
+
+
+def _assign_multi(env: dict[str, Taint], names: list[str], expr: str) -> None:
+    """多赋值：能按位置对上就按位置绑定，否则整体下发给各左值。
+
+    位置绑定：`a, b := f(x), g(y)`（左右个数相同）逐个求值。
+    整体下发：`a, b := f(x)` 这种多返回值，行级拿不到返回位次，RHS 含污点时
+    全部左值记为污点；`_` 跳过，逗号-ok 的 ok 位不算可控。
+    """
+    right = [part.strip() for part in _split_top_level(expr) if part.strip()]
+    if len(names) > 1 and len(right) == len(names):
+        for name, part in zip(names, right):
+            _assign_expr(env, name, part)
+        return
+    comma_ok = len(names) > 1 and _is_comma_ok_expr(expr)
+    for index, name in enumerate(names):
+        if name == "_":
+            continue
+        if comma_ok and index > 0:
+            env.pop(name, None)      # ok 标志：显式清掉上一轮残留，绝不标可控
+            continue
+        _assign_expr(env, name, expr)
+
+
 def _line_heuristic(source: str, file: str | None = None, seeds_for=None) -> _PyAnalyzer:
     """Go/Java 的降级路径：按行传播赋值。
 
@@ -464,6 +523,10 @@ def _line_heuristic(source: str, file: str | None = None, seeds_for=None) -> _Py
 
     跨行签名：从方法头行起累计括号（忽略字符串），拼齐后再取形参；Java 的
     `@PathVariable(...)` 由 `param_names` 的注解剥离处理。
+
+    赋值支持多左值（`a, b := expr` / `a, b = expr`）：左右个数相同按位置绑定；
+    多返回值（`a, b := f(x)`）在 RHS 含污点时各左值都记污点；`_` 跳过；逗号-ok
+    形态（`method, ok := m[key]`）只有第一个左值是值，`ok` 不算可控。
     """
     analyzer = _PyAnalyzer.__new__(_PyAnalyzer)
     analyzer.source = source
@@ -526,16 +589,8 @@ def _line_heuristic(source: str, file: str | None = None, seeds_for=None) -> _Py
             continue
         assigned = _ASSIGN_RE.match(line)
         if assigned:
-            name, expr = assigned.group("name"), assigned.group("expr")
-            matched = next((key for key in env if re.search(rf"\b{re.escape(key)}\b", expr)), None)
-            if _SANITIZER_RE.search(expr):
-                env[name] = Taint("sanitized", f"sanitized:{name}")
-            elif matched:
-                env[name] = env[matched].extend(f"assign:{name}")
-            elif any(prefix in expr for prefix in _SOURCE_ATTRS) or _SOURCE_NAME_RE.search(expr):
-                env[name] = Taint("reachable", f"expr:{expr[:40]}")
-            else:
-                env.pop(name, None)
+            names = [part.strip() for part in assigned.group("names").split(",") if part.strip()]
+            _assign_multi(env, names or [], assigned.group("expr"))
         i += 1
     return analyzer
 
