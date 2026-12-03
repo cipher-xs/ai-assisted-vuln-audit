@@ -361,16 +361,20 @@ function renderRunHeader(detail) {
         : text));
   }
   const retention = detail.source_retention;
+  const ttlText = retention
+    ? (Number.isInteger(Number(retention.ttl_hours)) ? String(Number(retention.ttl_hours))
+                                                     : Number(retention.ttl_hours).toFixed(1))
+    : '';
   if (retention) {
     if (retention.expired) {
       rows.push(h('div', { style: 'color:#9ca3af' },
         retention.ttl_hours > 0
-          ? `源码已回收（上传目录超过 ${retention.ttl_hours} 小时已清理），无法点击定位`
+          ? `源码已回收（上传目录超过 ${ttlText} 小时已清理），无法点击定位`
           : '源码已回收，无法点击定位'));
     } else if (retention.kind === 'upload' && retention.expires_at) {
       const until = String(retention.expires_at).replace('T', ' ').slice(0, 16);
       rows.push(h('div', { style: 'color:#9ca3af' },
-        `源码保留至 ${until}（上传目录 ${retention.ttl_hours}h 后回收）`));
+        `源码保留至 ${until}（上传目录 ${ttlText}h 后回收）`));
     } else if (retention.kind === 'local') {
       rows.push(h('div', { style: 'color:#9ca3af' }, '源码为本地目录，不自动清理'));
     }
