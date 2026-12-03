@@ -360,6 +360,21 @@ function renderRunHeader(detail) {
         ? `⚠ ${text}——规则命中更多，请切到「规则」视图并人工核验（模型视图不代表无漏洞）`
         : text));
   }
+  const retention = detail.source_retention;
+  if (retention) {
+    if (retention.expired) {
+      rows.push(h('div', { style: 'color:#9ca3af' },
+        retention.ttl_hours > 0
+          ? `源码已回收（上传目录超过 ${retention.ttl_hours} 小时已清理），无法点击定位`
+          : '源码已回收，无法点击定位'));
+    } else if (retention.kind === 'upload' && retention.expires_at) {
+      const until = String(retention.expires_at).replace('T', ' ').slice(0, 16);
+      rows.push(h('div', { style: 'color:#9ca3af' },
+        `源码保留至 ${until}（上传目录 ${retention.ttl_hours}h 后回收）`));
+    } else if (retention.kind === 'local') {
+      rows.push(h('div', { style: 'color:#9ca3af' }, '源码为本地目录，不自动清理'));
+    }
+  }
   $('run-meta').replaceChildren(...rows);
   renderRunChips();
 }

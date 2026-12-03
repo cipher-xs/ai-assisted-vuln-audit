@@ -907,3 +907,36 @@ def test_upload_ttl_cleanup_collects_expired_only(tmp_path, monkeypatch):
     removed = webapp._cleanup_expired_uploads(24)
     assert removed == ["web_up_stale"]
     assert fresh.is_dir() and not stale.exists()
+
+
+def test_source_retention_for_upload_and_expired(tmp_path, monkeypatch):
+    """运行详情要能告诉前端：源码保留到何时 / 是否已回收。"""
+    monkeypatch.setattr(webapp, "RUNS_DIR", tmp_path / "runs")
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    monkeypatch.setattr(webapp, "UPLOADS_DIR", uploads)
+    (tmp_path / "runs").mkdir()
+
+    upload_dir = uploads / "web_up_retention"
+    upload_dir.mkdir()
+    (upload_dir / "a.py").write_text("eval(x)\n", encoding="utf-8")
+    run_dir = (tmp_path / "runs") / "web_retention"
+    run_dir.mkdir()
+    (run_dir / "run_manifest.json").write_text(json.dumps({
+        "target": str(upload_dir), "status": "ok",
+    }), encoding="utf-8")
+    (run_dir / "findings_summary.json").write_text(json.dumps({
+        "stats": {}, "findings_by_category": {},
+        "quarantined_findings": [], "example_copy_findings": [],
+    }), encoding="utf-8")
+
+    detail = client.get("/api/runs/web_retention").json()
+    retention = detail["source_retention"]
+    assert retention["kind"] == "upload"
+    assert retention["expired"] is False
+    assert retention["expires_at"]
+
+    import shutil
+    shutil.rmtree(upload_dir)
+    detail = client.get("/api/runs/web_retention").json()
+    assert detail["source_retention"]["expired"] is True

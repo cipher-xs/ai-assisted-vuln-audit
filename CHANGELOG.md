@@ -22,6 +22,7 @@
   加负例无效。`run_triage` 在判定分布单一时打印 `[WARN] 没有区分度`。
 - **研判通道决策记录** `docs/studies/triage-decision/`：扩到 21 条（6 真 / 15 良），13B 良性 no 率 0/15、
   AUC=0.5，按预注册阈值**关闭当门槛**，只保留为调试工具；附标签与评估脚本。
+- **源码保留提示**：运行详情返回 `source_retention`（上传目录过期时间 / 已回收 / 本地目录），页面直接显示「源码保留至 …」或「源码已回收」，避免点定位时才发现文件没了。
 - **上传目录改为 TTL 保留**：扫描后不再立即删除，默认保留 24 小时供源码定位/复核，`AUDIT_UPLOAD_TTL_HOURS` 可调（0=关闭），过期由启动/上传/列表接口回收，仍可手动删除。
 - **Webapp 模型/规则双视图**：`GET /api/runs/{name}/findings?source=baseline` 读取
   `baseline_results.jsonl`；运行详情返回 `sources.{model,baseline}`，两者不一致时页面直接提示。

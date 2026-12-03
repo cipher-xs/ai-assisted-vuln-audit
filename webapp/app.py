@@ -472,6 +472,40 @@ def _iter_findings(summary: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _source_retention(manifest: dict[str, Any]) -> dict[str, Any] | None:
+    """源码保留信息：上传目录按 TTL 保留，本地目录不自动清理。
+
+    前端据此显示"源码保留至 ..."或"已回收"，避免用户点定位时才发现文件没了。
+    """
+    target = manifest.get("target")
+    if not target:
+        return None
+    try:
+        tpath = Path(str(target)).resolve()
+        uploads_root = UPLOADS_DIR.resolve()
+    except (OSError, ValueError):
+        return None
+    inside_uploads = tpath == uploads_root or uploads_root in tpath.parents
+    if not inside_uploads:
+        return {"kind": "local", "expired": False, "expires_at": None,
+                "ttl_hours": UPLOAD_TTL_HOURS}
+    if UPLOAD_TTL_HOURS <= 0:
+        return {"kind": "upload", "expired": not tpath.is_dir(), "expires_at": None,
+                "ttl_hours": 0}
+    if not tpath.is_dir():
+        return {"kind": "upload", "expired": True, "expires_at": None,
+                "ttl_hours": UPLOAD_TTL_HOURS}
+    try:
+        mtime = tpath.stat().st_mtime
+    except OSError:
+        return {"kind": "upload", "expired": False, "expires_at": None,
+                "ttl_hours": UPLOAD_TTL_HOURS}
+    expires = datetime.fromtimestamp(mtime + UPLOAD_TTL_HOURS * 3600)
+    return {"kind": "upload", "expired": False,
+            "expires_at": expires.isoformat(timespec="seconds"),
+            "ttl_hours": UPLOAD_TTL_HOURS}
+
+
 def _baseline_items(run_dir: Path) -> list[dict[str, Any]] | None:
     """读取确定性基线结果（baseline_results.jsonl），与模型结果同构。
 
@@ -994,6 +1028,7 @@ def run_detail(name: str) -> dict[str, Any]:
         "status": detail_status,
         "error": detail_error,
         "sources": _source_counts(run_dir, summary),
+        "source_retention": _source_retention(manifest),
         "benchmark": _read_benchmark(run_dir),
     }
 
