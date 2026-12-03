@@ -654,3 +654,10 @@ def test_prescreen_php_command_sinks():
     # 修复后的写法：命令名是常量/白名单，不应该被预筛或规则当成高危
     fixed = "Artisan::call(self::RUN_COMMAND, ['taskid' => [$taskId]]);"
     assert run_audit.has_security_sink(fixed) is False
+
+
+def test_prescreen_php_more_sinks():
+    assert run_audit.has_security_sink("include $page;") is True
+    assert run_audit.has_security_sink("unserialize($data)") is True
+    assert run_audit.has_security_sink("system($cmd);") is True
+    assert run_audit.has_security_sink("include 'header.php';") is False

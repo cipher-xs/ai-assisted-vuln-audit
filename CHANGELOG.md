@@ -16,6 +16,9 @@
 - **真实代码 holdout** `docs/studies/letta-holdout/`：letta 0.4.1 的 39 条语义真值
   （11 漏洞 / 28 安全负例）+ 生成器 + 评估脚本。规则基线 TP 11 / FP 0；并得出
   "只复核 reachable 只能覆盖 2/11，复核队列应取 reachable ∪ unknown"。
+- **规则语言覆盖扩充**：补 PHP（`unserialize`、`include/require` 变量路径、`system/passthru`）、
+  Java（`Runtime.exec` 非字面量参数）的 sink；同时修正 `exec(` 误匹配 `.exec(` 的问题。
+  预筛同步补 S14-S16，避免这些切片在送模型前被丢弃。
 - **path_traversal / SSRF 可判定站点标注**（14 条）：规则命中 14/14，但**全部是误报**
   （常量路径、CLI 参数、provider 配置 URL）。结论：这两类 regex 只是线索，必须配数据流。
 - **研判提示词 v0 vs v1 验证**（8 条 lead，4 真 4 假）：两版都全答 yes，误报 0/4 判对，

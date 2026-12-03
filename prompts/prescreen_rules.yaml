@@ -148,6 +148,36 @@ strong_sinks:
     test_match: ["$out = `ls $dir`;"]
     test_no_match: ["$out = `ls -la`;"]
 
+  - id: S14
+    pattern: '\bunserialize\s*\('
+    languages: [php]
+    category: insecure_deserialization
+    cwe: CWE-502
+    reason: PHP 反序列化不可信数据可触发对象注入
+    false_positive_risk: 低
+    test_match: ["unserialize($data)", "unserialize($_POST['x'])"]
+    test_no_match: ["json_decode($data)"]
+
+  - id: S15
+    pattern: '\b(?:include|require)(?:_once)?\s*[\s\(][^;\n]*\$'
+    languages: [php]
+    category: path_traversal
+    cwe: CWE-98
+    reason: include/require 路径来自变量，可导致文件包含
+    false_positive_risk: 中
+    test_match: ["include $page;", "require_once($tpl . '.php');"]
+    test_no_match: ["include 'header.php';"]
+
+  - id: S16
+    pattern: '\bsystem\s*\(|\bpassthru\s*\('
+    languages: [php]
+    category: command_injection
+    cwe: CWE-78
+    reason: PHP 命令执行函数（system/passthru）
+    false_positive_risk: 低
+    test_match: ["system($cmd);", "passthru($_GET['c']);"]
+    test_no_match: ["$system = 'ok';"]
+
 weak_sinks:
   - id: W01
     pattern: 'hashlib\.(?:md5|sha1|md4)\s*\(|Crypto\.MD5\s*\(|Crypto\.SHA\s*\('

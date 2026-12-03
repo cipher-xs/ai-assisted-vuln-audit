@@ -484,7 +484,7 @@ python scripts/run_triage.py -b baseline.jsonl -s <slices.jsonl> \
 - 污点分析在**整文件**上做：切片常从函数中间开始，只看切片会把参数/赋值链切断。
 - 状态含义：`reachable`=攻击者输入、`config`=环境变量/启动参数、`sanitized`=经过 realpath/转义/整数化、`unknown`=文件内追不到来源、`n/a`=该类别不依赖数据流（硬编码密钥/弱算法/明文传输）。
 - 默认 `--only-states unknown`：真实代码实验里，7B 对 `config` 的 lead 仍然答 yes，等于没做区分（见研究文档）。
-- **研判通道已关闭当门槛**（21 条标注 lead 上 13B 良性 no 率 0/15，AUC=0.5）：
+- **研判通道已关闭当门槛**（21 条标注 lead 上 7B / 13B / qwen 三代模型均未达到良性 no ≥80%）：
   见 [docs/studies/triage-decision/](docs/studies/triage-decision/README.md)。它只用于人工查看模型如何读上下文。
 - 复核队列 = `reachable ∪ unknown`；`config` / `sanitized` / `n/a` 可以跳过。**不要只看 reachable**：
   在 39 条真实 holdout 上它只覆盖 2/11 个真值（`exec(tool.source_code)` 这类值来自对象属性，静态分析给 unknown）。

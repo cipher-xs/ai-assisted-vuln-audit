@@ -28,7 +28,7 @@ rules:
     # 真实回归：CVE-2025-6101（letta interface.py）就是 eval(function_args)，
     # 老版本规则没有这一条，在真实代码上直接 0 召回——规则漏写一条就等于能力归零。
     pattern: >-
-      os\.system\s*\(|\beval\s*\(|\bexec\s*\(|(?:subprocess\.(?:call|run|Popen)|Runtime\.getRuntime\(\)\.exec|\.exec)\s*\([^\n]{0,200}?shell\s*=\s*True|exec\.Command\s*\([^\n]{0,80}?"-c"
+      os\.system\s*\(|\beval\s*\(|(?<![.\w])exec\s*\(|(?:subprocess\.(?:call|run|Popen)|Runtime\.getRuntime\(\)\.exec|\.exec)\s*\([^\n]{0,200}?shell\s*=\s*True|exec\.Command\s*\([^\n]{0,80}?"-c"
     rationale: 命令/代码拼接进执行入口（os.system / eval / shell=True / exec -c）
 
   - id: B-CMD-02
@@ -53,6 +53,24 @@ rules:
     pattern: >-
       \b(?:shell_exec|exec|system|passthru|popen|proc_open)\s*\([^)\n]*\$
     rationale: PHP 命令执行函数接收变量参数
+
+  - id: B-PHP-DESER-01
+    category: insecure_deserialization
+    cwe: CWE-502
+    pattern: '\bunserialize\s*\('
+    rationale: PHP unserialize 对不可信数据反序列化可触发对象注入
+
+  - id: B-PHP-PATH-01
+    category: path_traversal
+    cwe: CWE-98
+    pattern: '\b(?:include|require)(?:_once)?\s*[\s\(][^;\n]*\$'
+    rationale: include/require 的路径来自变量，可导致本地/远程文件包含
+
+  - id: B-JAVA-CMD-03
+    category: command_injection
+    cwe: CWE-78
+    pattern: 'Runtime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(\s*(?!")'
+    rationale: Runtime.exec 接收非字面量参数
 
   - id: B-CRYPTO-01
     category: weak_crypto

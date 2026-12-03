@@ -157,3 +157,20 @@ def test_php_sinks_are_detected():
     # 修复版：命令名是常量，仅数组参数里出现变量，不能误报
     fixed = "Artisan::call(self::RUN_COMMAND, ['taskid' => [$taskId]]);\n"
     assert run_baseline.scan_slice(fixed, rules) == [], run_baseline.scan_slice(fixed, rules)
+
+
+def test_php_java_framework_sinks():
+    """PHP/Java 框架常见 sink 的覆盖（补语言覆盖，而不是只认 Python 形态）。"""
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    cases = [
+        ("unserialize($data);\n", "insecure_deserialization"),
+        ("include $page;\n", "path_traversal"),
+        ("require_once($tpl . '.php');\n", "path_traversal"),
+        ("Runtime.getRuntime().exec(userCmd);\n", "command_injection"),
+    ]
+    for source, category in cases:
+        found = run_baseline.scan_slice(source, rules)
+        assert any(f["category"] == category for f in found), (source, found)
+    # 字面量用法不应命中
+    assert run_baseline.scan_slice("include 'header.php';\n", rules) == []
+    assert run_baseline.scan_slice('Runtime.getRuntime().exec("ls");\n', rules) == []
