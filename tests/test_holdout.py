@@ -101,3 +101,21 @@ def test_triage_decision_labels_are_frozen():
         assert item["expected"] in ("vuln", "silent")
         assert item.get("evidence"), item
         assert isinstance(item["line"], int) and item["line"] > 0
+
+
+EXPLOIT2 = ROOT / "docs" / "studies" / "letta-holdout" / "ground_truth_exploitability2.json"
+
+
+def test_exploitability_batch2_contract():
+    """第二批 path/ssrf 标注：35 条全覆盖、每条有判读依据、路径口径统一。"""
+    truth = json.loads(EXPLOIT2.read_text(encoding="utf-8"))["ground_truth"]
+    assert len(truth) >= 30
+    assert sum(1 for x in truth if x["expected"] == "vuln") >= 3
+    ids = [x["id"] for x in truth]
+    assert len(ids) == len(set(ids))
+    for item in truth:
+        assert item["category"] in {"path_traversal", "ssrf"}, item
+        assert item["expected"] in ("vuln", "silent")
+        assert item.get("evidence"), item["id"]
+        # 与 benchmark 的 normalize_file_path 口径一致：至少两段（letta/xxx 或 cli/xxx）
+        assert "/" in item["file"], item["file"]

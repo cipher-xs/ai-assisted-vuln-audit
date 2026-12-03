@@ -125,6 +125,30 @@ python docs/studies/letta-holdout/evaluate.py --baseline baseline.jsonl \
 全答 yes 在良性上零分，AUC=0.5。决策与复现见
 [triage-decision/README.md](../triage-decision/README.md)：**关闭当门槛**，只保留为调试工具。
 
+
+## 8. 第二批标注：35 条 path/ssrf 站点（覆盖全部候选）
+
+第一版只抽样了 14 条；这次对 53 条 lead 去重后的 **35 个站点全覆盖标注**（`ground_truth_exploitability2.json`），
+逐条读 sink 上下文与调用方。
+
+| expected | 数量 | 说明 |
+|---|---|---|
+| vuln | **4** | `v1/sources.py:196` 上传文件名拼接 → 写型路径穿越（Snyk 已记录，0.6.8 修复）；`function_sets/extras.py:64/98/120` 三个 agent 工具参数（模型 `function_call.arguments` 直达 filename/url） |
+| silent | 31 | CLI 选项、模块目录常量、`list_*_files()` 枚举结果、provider 配置 endpoint |
+
+规则在这 35 个站点上的表现：**TP 4 / FP 31 / FN 0 → Recall 100%、Precision 11.4%**。
+
+两个重要结论：
+
+1. **path/ssrf 规则是"线索级"精度（约 11%）**，不能当结论；但确实能捞到真问题——`sources.py:196` 就是真实的
+   上传路径穿越（已被 Snyk 记录）。
+2. **4 条真值全部落在 `unknown` 桶，不在 `reachable`**（53 条 lead 里只有 2 条 reachable，覆盖 0/4 TP）。
+   这再次证明复核队列必须是 `reachable ∪ unknown`，不能用 reachable 过滤。
+
+> 注：`server.py:769` 允许 API 用户设置 `llm_config.model_endpoint`；若把"能调 API 的人"也当攻击者，
+> `llm_api` 的 5 个配置 URL 站点应重判为 SSRF。本批按下"配置可信"口径判 silent，重判条件写在
+> `exploitability-batch2-notes.md`。
+
 ## 5. 已知问题
 
 - 第一版标注把 `startswith(("http://", ...))` 这类**协议判断**误标成 weak_transport（10 条），

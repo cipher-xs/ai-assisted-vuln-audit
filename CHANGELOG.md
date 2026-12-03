@@ -16,6 +16,8 @@
 - **真实代码 holdout** `docs/studies/letta-holdout/`：letta 0.4.1 的 39 条语义真值
   （11 漏洞 / 28 安全负例）+ 生成器 + 评估脚本。规则基线 TP 11 / FP 0；并得出
   "只复核 reachable 只能覆盖 2/11，复核队列应取 reachable ∪ unknown"。
+- **path/ssrf 全覆盖标注（35 条）**：4 vuln / 31 silent；规则 Recall 100%、Precision 11.4%；
+  4 条真值全部落在 `unknown` 桶（reachable 覆盖 0/4），复核队列必须用 `reachable ∪ unknown`。
 - **框架 sink 扩充**：Django `raw()/extra()` 与 f-string/.format SQL、Spring SpEL、
   Rails `find_by_sql/constantize/public_send(params)`、Node `child_process.exec` / `res.send(req.*)`、
   PHP `preg_replace /e` / `create_function` / `assert($var)`；预筛新增 S17-S19 同步放行。
