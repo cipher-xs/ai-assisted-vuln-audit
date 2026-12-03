@@ -352,7 +352,7 @@ function renderRunChips() {
     ['预筛跳过', chunks.prescreened ?? stats.prescreened_chunks ?? 0],
     ['已隔离', findings.quarantined ?? stats.quarantined_findings_count ?? 0],
     ['照抄示例', findings.example_copy ?? stats.example_copy_findings_count ?? 0],
-    ['待核验', review.pending ?? stats.unique_findings_count ?? 0],
+    ['待核验', review.unique_pending ?? review.pending ?? stats.unique_findings_count ?? 0],
     ['已确认', review.confirmed ?? 0],
     ['误报', review.false_positive ?? 0],
     ['耗时', fmtDuration(q.duration_s)],

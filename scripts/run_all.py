@@ -580,6 +580,9 @@ def run_pipeline(
         if (run_dir / "benchmark_baseline_report.txt").exists() else None,
     }
     _write_manifest(run_dir, manifest)
+    # export 发生在 manifest 定稿之前，summary 里的 run_quality 会停在 "unknown/0s"。
+    # manifest 定稿后回填一次，保证 UI 显示的状态/耗时/target 与真实运行一致。
+    _sync_run_quality(run_dir, manifest)
     return manifest
 
 
@@ -708,6 +711,28 @@ def _print_head_to_head(run_dir: Path) -> None:
 def _write_manifest(run_dir: Path, manifest: dict[str, Any]) -> None:
     with open(run_dir / "run_manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
+
+
+def _sync_run_quality(run_dir: Path, manifest: dict[str, Any]) -> None:
+    """把定稿 manifest 的运行元数据回填进 findings_summary.json 的 run_quality。"""
+    path = run_dir / "findings_summary.json"
+    if not path.exists():
+        return
+    try:
+        summary = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import export_findings
+        stats = summary.get("stats") or {}
+        review_totals = (summary.get("run_quality") or {}).get("review") or {}
+        summary["run_quality"] = export_findings.build_run_quality(manifest, stats, review_totals)
+        path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as exc:  # 回填失败不影响证据结果
+        manifest.setdefault("steps", {}).setdefault("export", {})[
+            "quality_sync_error"] = f"{type(exc).__name__}: {exc}"[:200]
 
 
 def _print_run_summary(manifest: dict[str, Any]) -> None:

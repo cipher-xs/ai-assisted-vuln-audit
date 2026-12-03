@@ -133,6 +133,10 @@ def test_mock_pipeline_end_to_end(tmp_path):
     assert row["snippet_stats"]["quarantined"] == 0
     summary = json.loads((run_dir / "findings_summary.json").read_text(encoding="utf-8"))
     assert summary["stats"]["unique_findings_count"] >= 1
+    # manifest 定稿后必须回填 run_quality，否则 UI 显示 unknown / 0s
+    rq = summary["run_quality"]
+    assert rq["status"] == "ok"
+    assert rq["duration_s"] > 0
     # SARIF 是互操作契约：每次 run 都必须产出，否则 CI/代码扫描接不进来
     sarif = json.loads((run_dir / "findings.sarif").read_text(encoding="utf-8"))
     assert sarif["version"] == "2.1.0"

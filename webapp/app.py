@@ -1185,6 +1185,10 @@ def review_stats(name: str) -> dict[str, Any]:
                + counts["duplicate"] + counts["fixed"])
 
     known = {item["id"] for item in items}
+    unique_items = [item for item in items if item.get("group") == "unique"]
+    unique_pending = sum(
+        1 for item in unique_items
+        if _status_of(item.get("review")) in ("unreviewed", "need_context"))
     return {
         "run": name,
         "evidence_version": evidence_version,
@@ -1193,6 +1197,8 @@ def review_stats(name: str) -> dict[str, Any]:
             "findings": total,
             "reviewed": reviewed,
             "pending": counts["unreviewed"] + counts["need_context"],
+            "unique_total": len(unique_items),
+            "unique_pending": unique_pending,
             "orphaned": sum(1 for fid in reviews if fid not in known),
         },
         "rates": {
@@ -1223,15 +1229,38 @@ def run_quality(name: str) -> dict[str, Any]:
     counts = {s: 0 for s in _STATUSES}
     for item in items:
         counts[_status_of(item["review"])] += 1
+    unique_items = [item for item in items if item.get("group") == "unique"]
+    unique_pending = sum(
+        1 for item in unique_items
+        if _status_of(item.get("review")) in ("unreviewed", "need_context"))
     review_totals = {
         **counts,
         "findings": len(items),
         "reviewed": len(items) - counts["unreviewed"],
         "pending": counts["unreviewed"] + counts["need_context"],
+        # "待核验"只应统计真正待核验的可疑点；隔离/照抄示例单独计数
+        "unique_total": len(unique_items),
+        "unique_pending": unique_pending,
         "orphaned": sum(1 for fid in reviews if fid not in known),
     }
 
     quality = summary.get("run_quality")
+    if quality:
+        # 旧 run 的 run_quality 是在 manifest 定稿前生成的：状态/耗时/target 以 manifest 为准
+        if manifest.get("status"):
+            quality["status"] = manifest["status"]
+        if manifest.get("target"):
+            quality["target"] = manifest["target"]
+        for key in ("started_at", "finished_at"):
+            if manifest.get(key):
+                quality[key] = manifest[key]
+        if not quality.get("duration_s"):
+            try:
+                start = datetime.fromisoformat(str(manifest.get("started_at")))
+                end = datetime.fromisoformat(str(manifest.get("finished_at")))
+                quality["duration_s"] = round((end - start).total_seconds(), 1)
+            except (TypeError, ValueError):
+                pass
     if not quality:
         ctx = manifest.get("audit_context") or {}
         successful = stats.get("successful_chunks") or 0
