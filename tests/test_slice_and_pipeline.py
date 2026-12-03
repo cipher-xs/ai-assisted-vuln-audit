@@ -144,6 +144,25 @@ def test_mock_pipeline_end_to_end(tmp_path):
     # 切片旁路清单：跳过/编码异常必须可见
     meta = json.loads((run_dir / "slices_meta.json").read_text(encoding="utf-8"))
     assert meta["chunks"] == manifest["steps"]["audit"]["slices_total"]
+    # 基线默认随扫描产出，供 Webapp「模型/规则」双视图
+    assert (run_dir / "baseline_results.jsonl").exists()
+    assert manifest["steps"]["baseline"]["ok"] is True
+
+
+def test_run_all_no_baseline_skips_baseline(tmp_path):
+    """--no-baseline 时不应产出基线文件（给只想跑模型的场景留出口）。"""
+    target = tmp_path / "t"
+    target.mkdir()
+    (target / "a.py").write_text('eval(x)\n', encoding="utf-8")
+    run_dir = tmp_path / "run_nb"
+    cmd = [
+        sys.executable, str(ROOT / "scripts" / "run_all.py"),
+        "--target", str(target), "--provider", "mock",
+        "--output-dir", str(run_dir), "--skip-benchmark", "--no-baseline",
+    ]
+    completed = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=120)
+    assert completed.returncode == 0, completed.stderr.decode("utf-8", "replace")
+    assert not (run_dir / "baseline_results.jsonl").exists()
 
 
 def test_pipeline_survives_gbk_console(tmp_path):

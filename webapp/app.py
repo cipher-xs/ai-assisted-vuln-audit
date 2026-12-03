@@ -1513,6 +1513,7 @@ class ScanBody(BaseModel):
     provider: str = "ollama"
     config: str | None = None
     skip_benchmark: bool = True
+    baseline: bool = True  # 默认同时跑确定性基线，供「模型/规则」双视图
     upload_id: str | None = None  # 由上传接口返回的临时目录 id；扫描后保留 UPLOAD_TTL_HOURS（默认 24h）
 
 
@@ -1656,6 +1657,7 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
             cmd += ["--config", str(config)]
         if body.skip_benchmark:
             cmd.append("--skip-benchmark")
+        cmd.append("--baseline" if body.baseline else "--no-baseline")
 
         log_file = open(run_dir / "web_scan.log", "w", encoding="utf-8")
         popen_kwargs: dict[str, Any] = {

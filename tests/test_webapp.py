@@ -486,7 +486,8 @@ def test_mock_scan_end_to_end_and_single_flight():
         assert job["stage"] == "done"
         assert job["total"] > 0 and job["done"] == job["total"]
         for artifact in ("slices.jsonl", "audit_results.jsonl",
-                         "findings_summary.json", "findings_report.md", "run_manifest.json"):
+                         "findings_summary.json", "findings_report.md", "run_manifest.json",
+                         "baseline_results.jsonl"):  # 基线默认随扫描产出
             assert (run_dir / artifact).exists(), artifact
         assert client.get(f"/api/scans/{job_id}").json()["percent"] == 100.0
     finally:

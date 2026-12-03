@@ -151,8 +151,8 @@ python scripts/run_all.py \
 # 无 LLM 依赖的 mock 跑通（秒级，用于验证工作流编排是否正常）
 python scripts/run_all.py --provider mock
 
-# 同时跑确定性规则基线，打印"模型 vs 规则"同台对比（强烈建议先跑这个）
-python scripts/run_all.py --provider mock --with-baseline
+# 规则基线默认随扫描产出；只想跑模型时加 --no-baseline
+python scripts/run_all.py --provider mock --no-baseline
 
 # 10 分钟快速验证：真实 Ollama 但只审前 3 个切片（避免等完整扫描）
 python scripts/run_all.py --target ./target_repo --max-slices 3 --skip-benchmark
@@ -179,7 +179,7 @@ python scripts/run_all.py --target ./target_repo -o experiments/runs/<timestamp>
 | `findings_summary.json` | 结构化可疑点清单 |
 | `findings_report.md` | 人工可读报告（绝对行号；伪造 snippet 单独隔离，不计入可疑点） |
 | `benchmark_report.txt` | 质量度量（Recall / Precision / F1 / 分语言 / 置信区间；分难度与负例仅当真值含对应字段时才有意义） |
-| `baseline_results.jsonl` | 确定性规则基线的结果（`--with-baseline`；与 audit 结果同构，可直接打分） |
+| `baseline_results.jsonl` | 确定性规则基线结果（**默认产出**；与 audit 结果同构，可直接打分） |
 | `benchmark_baseline_report.txt` | 基线的同口径评分报告（`--with-baseline` + benchmark 同时启用时） |
 | `run_manifest.json` | 运行元数据（含 Prompt/模型/参数指纹、各步骤退出码与耗时） |
 | `findings.sarif` | SARIF 2.1.0（每次 run 必产出；`partialFingerprints` 让同一问题跨 run 保持同一 ID） |
@@ -568,7 +568,7 @@ codeql query compile CustomQuery.ql
 `webapp/` 是本地 FastAPI + 原生 HTML/JS 单页，提供：
 - 历史运行列表 + 概览统计卡片（总切片、预筛跳过、原始标记、去重后可疑点、隔离幻觉等）
 - 漏洞筛选表格（类别 / CWE / 文件名 / 置信度 / 复核状态）+ 源码定位（点击漏洞 → 真实源码对应行高亮）
-- **模型 / 规则双视图**：若 run 目录存在 `baseline_results.jsonl`（用 `scripts/run_baseline.py` 生成），
+- **模型 / 规则双视图**：run 目录里的 `baseline_results.jsonl` 由扫描**默认自动生成**（`--no-baseline` 可关闭），
   页面出现「模型 N / 规则 M」切换；两者不一致时在运行头部直接提示（规则命中更多 = 模型视图不代表无漏洞）
 - 人工复核 6 态（待复核 / 已确认 / 误报 / 需补上下文 / 重复 / 已修复），写入各 run 独立的 `reviews.json`——重新导出报告不会覆盖
 - 页面一键发起新扫描 + 进度条（2 秒轮询），可随时停止

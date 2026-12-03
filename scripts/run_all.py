@@ -239,7 +239,7 @@ def run_pipeline(
     max_slices: int = 0,
     partition_status: str | None = None,
     ground_truth: Path | None = None,
-    with_baseline: bool = False,
+    with_baseline: bool = True,
 ) -> dict[str, Any]:
     """执行完整工作流，返回结构化的 run_manifest dict。"""
 
@@ -851,9 +851,13 @@ def main() -> int:
                         "不带值=全部分区，也可传逗号分隔：pending,confirmed,...")
     p.add_argument("--ground-truth", default=None,
                    help="benchmark 用的外部真值 JSON/YAML；不传则仅当 target 是内置 demo_target 时才跑 benchmark")
-    p.add_argument("--with-baseline", action="store_true",
-                   help="额外跑一遍确定性规则基线（baseline/rules.yaml），与模型结果同台对比；"
-                        "不花 token，用于回答\"这些洞到底需不需要 LLM\"")
+    p.add_argument("--baseline", dest="with_baseline", action="store_true", default=True,
+                   help="跑一遍确定性规则基线（默认开启，产出 baseline_results.jsonl，"
+                        "供 Webapp 的「模型/规则」双视图使用；不花 token）")
+    p.add_argument("--no-baseline", dest="with_baseline", action="store_false",
+                   help="关闭基线（仅跑模型）")
+    p.add_argument("--with-baseline", dest="with_baseline", action="store_true",
+                   help="兼容旧参数，等价于 --baseline")
     args = p.parse_args()
 
     target = Path(args.target).resolve()
