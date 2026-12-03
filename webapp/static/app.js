@@ -1329,6 +1329,21 @@ function advanceToPending(afterId) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  // 长驻标签页：服务端前端构建变化时提示刷新，避免继续用旧逻辑看新数据
+  try {
+    const v = await api('/api/ui-version');
+    const loadedBuild = v.build;
+    setInterval(async () => {
+      try {
+        const now = await api('/api/ui-version');
+        if (now.build !== loadedBuild && !state.uiOutdated) {
+          state.uiOutdated = true;
+          toast('界面代码已更新，请按 Ctrl+Shift+R 刷新后查看最新功能');
+        }
+      } catch { /* 轮询失败忽略 */ }
+    }, 60000);
+  } catch { /* 旧后端无此接口时忽略 */ }
+
   initTheme();
   initSidebar();
   initTabs();

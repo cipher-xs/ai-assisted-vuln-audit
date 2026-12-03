@@ -42,6 +42,7 @@ UPLOADS_DIR = ROOT / ".uploaded"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 RUN_ALL = ROOT / "scripts" / "run_all.py"
 PROMPTS_DIR = ROOT / "prompts"
+STATIC_DIR = ROOT / "webapp" / "static"
 DEFAULT_CONFIG = ROOT / "config" / "config.yaml"
 # 让 webapp 复用 scripts/ 下的分区导出器
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -508,6 +509,27 @@ def _source_retention(manifest: dict[str, Any]) -> dict[str, Any] | None:
     return {"kind": "upload", "expired": False,
             "expires_at": expires.isoformat(timespec="seconds"),
             "ttl_hours": UPLOAD_TTL_HOURS}
+
+
+def _ui_build() -> str:
+    """前端构建指纹：静态文件 mtime 的最大值。
+
+    给长驻标签页用：刷新提示依赖它，避免"改了前端但页面还是旧逻辑"。
+    """
+    latest = 0.0
+    if STATIC_DIR.is_dir():
+        for name in ("app.js", "index.html", "style.css"):
+            path = STATIC_DIR / name
+            try:
+                latest = max(latest, path.stat().st_mtime)
+            except OSError:
+                continue
+    return str(int(latest))
+
+
+@app.get("/api/ui-version")
+def ui_version() -> dict[str, str]:
+    return {"build": _ui_build()}
 
 
 def _baseline_items(run_dir: Path) -> list[dict[str, Any]] | None:

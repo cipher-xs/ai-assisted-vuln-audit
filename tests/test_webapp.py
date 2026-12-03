@@ -949,3 +949,10 @@ def test_static_assets_are_revalidated():
     assert resp.status_code == 200
     assert "no-cache" in resp.headers.get("Cache-Control", "")
     assert "no-cache" in client.get("/").headers.get("Cache-Control", "")
+
+
+def test_ui_version_endpoint_exposes_build():
+    """长驻页面靠它判断前端是否更新。"""
+    resp = client.get("/api/ui-version")
+    assert resp.status_code == 200
+    assert resp.json()["build"].isdigit()
