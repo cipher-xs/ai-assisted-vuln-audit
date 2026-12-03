@@ -286,9 +286,16 @@ def _unparse(node: ast.AST | None) -> str:
 # ----------------------------------------------------------------------------
 # 行级启发式（Go / Java 等无 ast 的语言）
 # ----------------------------------------------------------------------------
-_GO_JAVA_PARAM_RE = re.compile(
-    r"^\s*(?:func\s+(?:\(\s*[^)]*?\s*\)\s*)?(?P<go>[A-Za-z_]\w*)\s*\((?P<goargs>[^)]*)\)"
-    r"|(?:public|private|protected|static|final|\s)+\s*[\w<>\[\]]+\s+(?P<java>[A-Za-z_]\w*)\s*\((?P<javaargs>[^)]*)\))"
+# `func(` 是匿名函数字面量（defer/go/return/赋值），不是方法头，不能重置形参环境。
+_GO_ANON_FUNC_LINE_RE = re.compile(r"\bfunc\s*\(")
+# 不要求同一行闭合的方法头：跨行签名由 `_paren_match` 拼接后再取形参。
+_GO_FUNC_HEAD_RE = re.compile(
+    r"^\s*func\s+(?:\(\s*(?P<recv>[^)]*?)\s*\)\s*)?"
+    r"(?P<name>(?!func\b)[A-Za-z_]\w*)\s*\("
+)
+_JAVA_FUNC_HEAD_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|final|abstract|synchronized|"
+    r"native|default|strictfp)\s+)+(?P<head>[^(){};=]*?)\s*\("
 )
 # 匿名 http handler：`func(w http.ResponseWriter, r *http.Request)`。
 # 它不是具名函数（拿不到函数名做种子查询），但 w/r 由 net/http 注入，
@@ -415,11 +422,48 @@ def param_names(text: str, lang: str = "go") -> list[str]:
     return names
 
 
+def _paren_match(text: str, open_index: int) -> tuple[int, int]:
+    """从 `text[open_index] == '('` 起配对括号，忽略字符串/字符字面量。"""
+    depth = 0
+    quote = ""
+    i = open_index
+    while i < len(text):
+        char = text[i]
+        if quote:
+            if char == "\\":
+                i += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return 0, i
+        i += 1
+    return depth, -1
+
+
+def _java_head_name(head: str) -> str:
+    """方法头里取方法名；只有一个词说明是构造器（没有返回类型），不识别。"""
+    tokens = (head or "").split()
+    if len(tokens) < 2:
+        return ""
+    name = tokens[-1].strip()
+    return name if re.fullmatch(r"[A-Za-z_]\w*", name or "") else ""
+
+
 def _line_heuristic(source: str, file: str | None = None, seeds_for=None) -> _PyAnalyzer:
     """Go/Java 的降级路径：按行传播赋值。
 
     不带 `seeds_for` 时函数参数视为可控源（单文件过近似）；带 `seeds_for` 时
     只把跨文件传播到的参数当可控，其余保持 unknown（与 Python 跨文件模式一致）。
+
+    跨行签名：从方法头行起累计括号（忽略字符串），拼齐后再取形参；Java 的
+    `@PathVariable(...)` 由 `param_names` 的注解剥离处理。
     """
     analyzer = _PyAnalyzer.__new__(_PyAnalyzer)
     analyzer.source = source
@@ -429,28 +473,48 @@ def _line_heuristic(source: str, file: str | None = None, seeds_for=None) -> _Py
     analyzer.snapshots = {}
     env: dict[str, Taint] = {}
     injected: set[str] = set()
-    for lineno, line in enumerate(source.splitlines(), 1):
-        line = strip_line_comment(line)
+    lines = source.splitlines()
+    i = 0
+    while i < len(lines):
+        lineno = i + 1
+        line = strip_line_comment(lines[i])
         analyzer.snapshots[lineno] = dict(env)
         handler = _GO_HTTP_HANDLER_RE.search(line)
         if handler:
             for name in (handler.group("w"), handler.group("r")):
                 env[name] = Taint("reachable", f"entry:http-handler:{name}")
             injected.update((handler.group("w"), handler.group("r")))
+            i += 1
             continue
-        match = _GO_JAVA_PARAM_RE.match(line)
-        if match:
-            is_go = match.group("go") is not None
-            args = match.group("goargs") if is_go else match.group("javaargs")
-            func_name = match.group("go") if is_go else match.group("java")
+        header_name = ""
+        is_go = False
+        header = _GO_FUNC_HEAD_RE.match(line)
+        if header:
+            header_name = header.group("name")
+            is_go = True
+        elif not _GO_ANON_FUNC_LINE_RE.search(line):
+            header = _JAVA_FUNC_HEAD_RE.match(line)
+            if header:
+                header_name = _java_head_name(header.group("head"))
+        if header_name and header is not None:
+            open_index = header.end() - 1
+            joined = line
+            depth, close = _paren_match(joined, open_index)
+            while depth > 0 and i + 1 < len(lines):
+                i += 1
+                analyzer.snapshots[i + 1] = dict(env)
+                joined += " " + strip_line_comment(lines[i]).strip()
+                depth, close = _paren_match(joined, open_index)
+            args = (joined[open_index + 1:close] if close >= 0
+                    else joined[open_index + 1:])
             seeds: dict[str, Taint] = {}
             if seeds_for is not None:
                 # 换函数就换作用域：先摘掉上一个函数注入的形参，避免跨函数串味
                 for name in injected:
                     env.pop(name, None)
                 injected = set()
-                if file and func_name:
-                    seeds = seeds_for.seeds_for(file, func_name) or {}
+                if file:
+                    seeds = seeds_for.seeds_for(file, header_name) or {}
             for name in param_names(args or "", "go" if is_go else "java"):
                 if seeds_for is None:
                     env[name] = Taint("reachable", f"param:{name}")
@@ -458,20 +522,21 @@ def _line_heuristic(source: str, file: str | None = None, seeds_for=None) -> _Py
                     env[name] = seeds[name]
                 if seeds_for is not None:
                     injected.add(name)
+            i += 1
             continue
         assigned = _ASSIGN_RE.match(line)
-        if not assigned:
-            continue
-        name, expr = assigned.group("name"), assigned.group("expr")
-        matched = next((key for key in env if re.search(rf"\b{re.escape(key)}\b", expr)), None)
-        if _SANITIZER_RE.search(expr):
-            env[name] = Taint("sanitized", f"sanitized:{name}")
-        elif matched:
-            env[name] = env[matched].extend(f"assign:{name}")
-        elif any(prefix in expr for prefix in _SOURCE_ATTRS) or _SOURCE_NAME_RE.search(expr):
-            env[name] = Taint("reachable", f"expr:{expr[:40]}")
-        else:
-            env.pop(name, None)
+        if assigned:
+            name, expr = assigned.group("name"), assigned.group("expr")
+            matched = next((key for key in env if re.search(rf"\b{re.escape(key)}\b", expr)), None)
+            if _SANITIZER_RE.search(expr):
+                env[name] = Taint("sanitized", f"sanitized:{name}")
+            elif matched:
+                env[name] = env[matched].extend(f"assign:{name}")
+            elif any(prefix in expr for prefix in _SOURCE_ATTRS) or _SOURCE_NAME_RE.search(expr):
+                env[name] = Taint("reachable", f"expr:{expr[:40]}")
+            else:
+                env.pop(name, None)
+        i += 1
     return analyzer
 
 

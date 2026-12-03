@@ -290,6 +290,116 @@ def test_java_entry_detection_covers_mapping_annotations():
     assert "req" in index.seeds_for("Ctrl.java", "handler")
 
 
+def test_java_multiline_signature_keeps_pathvariable_params():
+    """跨行签名 + `@PathVariable(...)`：形参表必须拼齐，id 不能丢。"""
+    controller = '''package demo;
+
+public class MultiController {
+    @PostMapping("/x")
+    public String process(@PathVariable("id") int id,
+            @RequestParam int page,
+            Model model) {
+        return service(id, page);
+    }
+}
+'''
+    service = '''package demo;
+
+public class MultiService {
+    public String service(int id, int page) {
+        return "";
+    }
+}
+'''
+    index = _index({"MultiController.java": controller, "MultiService.java": service})
+    seeds = index.seeds_for("MultiService.java", "service")
+    assert seeds.get("id") and seeds["id"].state == "reachable", seeds
+    assert seeds.get("page") and seeds["page"].state == "reachable", seeds
+
+
+# ---------------------------------------------------------------------------
+# Go：匿名函数不得当方法头；同名函数/方法/跨包函数不得互相污染
+# ---------------------------------------------------------------------------
+GO_ANON_FUNCS = '''package main
+
+import (
+	"net/http"
+	"os"
+)
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		helper(r.URL.Query().Get("p"))
+	}()
+	go func(x string) {
+		helper(x)
+	}(r.URL.Query().Get("q"))
+}
+
+func helper(path string) {
+	os.Open(path)
+}
+'''
+
+
+def test_go_defer_and_go_func_do_not_clear_outer_handler_seeds():
+    """`defer func()` / `go func(...)` 不是方法头，不能清掉外层 handler 的 w/r。"""
+    index = _index({"main.go": GO_ANON_FUNCS})
+    seeds = index.seeds_for("main.go", "helper")
+    assert "path" in seeds and seeds["path"].state == "reachable", seeds
+    assert _sink_state(GO_ANON_FUNCS, "main.go", index, "os.Open", "go") == "reachable"
+
+
+GO_SAME_NAME = '''package main
+
+import (
+	"context"
+	"net/http"
+)
+
+func URLParam(r *http.Request, key string) string {
+	return URLParamFromCtx(r.Context(), key)
+}
+
+func URLParamFromCtx(ctx context.Context, key string) string {
+	return ""
+}
+
+type Context struct{}
+
+func (x *Context) URLParam(key string) string {
+	return ""
+}
+
+func WithValue(key, val any) string {
+	return ""
+}
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	_ = URLParam(r, "id")
+	var c *Context
+	_ = c.URLParam("literal")
+	_ = context.WithValue(r.Context(), "k", "v")
+}
+'''
+
+
+def test_go_same_name_function_and_method_do_not_share_params():
+    """`URLParam(r,key)` 与 `(*Context).URLParam(key)` 分桶；外部 context.WithValue 不绑本地同名函数。"""
+    index = _index({"main.go": GO_SAME_NAME})
+    free = index.seeds_for("main.go", "URLParam")
+    assert free.get("r") and free["r"].state == "reachable", free
+    assert "key" not in free or free["key"].state != "reachable", free
+
+    buckets = {key: seeds for (file, key), seeds in index.tainted_params.items()
+               if file == "main.go"}
+    method = next((seeds for key, seeds in buckets.items()
+                   if key.endswith(").URLParam")), {})
+    assert "key" not in method or method["key"].state != "reachable", method
+    # context.WithValue 是外部包调用，不能落到本地 middleware/main 的同名自由函数
+    assert index.seeds_for("main.go", "WithValue") == {}, buckets
+
+
 def test_java_helper_without_entry_caller_stays_unknown():
     index = _index({"FileService.java": JAVA_SERVICE_ORPHAN})
     assert index.seeds_for("FileService.java", "service") == {}
