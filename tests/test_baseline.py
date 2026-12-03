@@ -174,3 +174,22 @@ def test_php_java_framework_sinks():
     # 字面量用法不应命中
     assert run_baseline.scan_slice("include 'header.php';\n", rules) == []
     assert run_baseline.scan_slice('Runtime.getRuntime().exec("ls");\n', rules) == []
+
+def test_framework_sinks_across_languages():
+    """Django / Spring / Rails / Express / PHP 的框架 sink 覆盖。"""
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    cases = [
+        ("Model.objects.raw(query)\n", "sql_injection"),
+        ("cursor.execute(f'select * from t where id={x}')\n", "sql_injection"),
+        ("new SpelExpressionParser().parseExpression(expr);\n", "command_injection"),
+        ("User.find_by_sql(params[:q])\n", "sql_injection"),
+        ("child_process.exec(cmd);\n", "command_injection"),
+        ("res.send(req.query.q);\n", "xss"),
+        ("preg_replace('/x/e', $code, $s);\n", "command_injection"),
+    ]
+    for source, category in cases:
+        found = run_baseline.scan_slice(source, rules)
+        assert any(f["category"] == category for f in found), (source, found)
+    # 安全写法不应命中
+    assert run_baseline.scan_slice("cursor.execute('select 1')\n", rules) == []
+    assert run_baseline.scan_slice("User.find_by(id: 1)\n", rules) == []

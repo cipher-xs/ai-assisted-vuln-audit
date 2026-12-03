@@ -72,6 +72,48 @@ rules:
     pattern: 'Runtime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(\s*(?!")'
     rationale: Runtime.exec 接收非字面量参数
 
+  - id: B-PY-SQL-01
+    category: sql_injection
+    cwe: CWE-89
+    pattern: '\.(?:raw|extra)\s*\('
+    rationale: Django raw()/extra() 直接拼 SQL
+
+  - id: B-PY-SQL-02
+    category: sql_injection
+    cwe: CWE-89
+    pattern: '\.execute\s*\([^)\n]*(?:f[\x22\x27]|\.format\s*\()'
+    rationale: f-string / .format 构造 SQL 后执行
+
+  - id: B-JAVA-SPEL-01
+    category: command_injection
+    cwe: CWE-917
+    pattern: 'SpelExpressionParser|parseExpression\s*\('
+    rationale: Spring SpEL 表达式求值，参数可控时可执行任意表达式
+
+  - id: B-RB-SQL-01
+    category: sql_injection
+    cwe: CWE-89
+    pattern: 'find_by_sql\s*\(|\.constantize\b|public_send\s*\(\s*params'
+    rationale: Rails find_by_sql / constantize / public_send(params) 可被外部输入驱动
+
+  - id: B-JS-CMD-01
+    category: command_injection
+    cwe: CWE-78
+    pattern: 'child_process\.(?:exec|execSync)\s*\(|require\s*\(\s*req\.'
+    rationale: Node child_process.exec 或 require(req.*) 动态加载
+
+  - id: B-JS-XSS-01
+    category: xss
+    cwe: CWE-79
+    pattern: 'res\.(?:send|write)\s*\([^)\n]*req\.(?:query|body|params)'
+    rationale: 请求参数直接写入响应
+
+  - id: B-PHP-CODE-01
+    category: command_injection
+    cwe: CWE-95
+    pattern: 'preg_replace\s*\([^)\n]*/e|create_function\s*\(|assert\s*\(\s*\$'
+    rationale: PHP 代码执行类函数/修饰符（/e、create_function、assert）
+
   - id: B-CRYPTO-01
     category: weak_crypto
     cwe: CWE-327

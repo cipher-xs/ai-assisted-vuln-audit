@@ -178,6 +178,36 @@ strong_sinks:
     test_match: ["system($cmd);", "passthru($_GET['c']);"]
     test_no_match: ["$system = 'ok';"]
 
+  - id: S17
+    pattern: '\.(?:raw|extra)\s*\(|\.execute\s*\([^)\n]*(?:f[\x22\x27]|\.format\s*\()'
+    languages: [python]
+    category: sql_injection
+    cwe: CWE-89
+    reason: 动态构造 SQL（Django raw/extra、f-string、.format）
+    false_positive_risk: 低
+    test_match: ["Model.objects.raw(query)", "cursor.execute(f'select * from t where id={x}')"]
+    test_no_match: ["cursor.execute('select 1')"]
+
+  - id: S18
+    pattern: 'SpelExpressionParser|parseExpression\s*\(|child_process\.(?:exec|execSync)\s*\(|res\.(?:send|write)\s*\([^)\n]*req\.'
+    languages: [java, javascript]
+    category: command_injection
+    cwe: CWE-917
+    reason: 表达式求值 / Node 命令执行 / 参数直出响应
+    false_positive_risk: 中
+    test_match: ["new SpelExpressionParser().parseExpression(expr)", "child_process.exec(cmd)", "res.send(req.query.q)"]
+    test_no_match: ["console.log('ok')"]
+
+  - id: S19
+    pattern: 'find_by_sql\s*\(|\.constantize\b|public_send\s*\(\s*params|preg_replace\s*\([^)\n]*/e'
+    languages: [ruby, php]
+    category: command_injection
+    cwe: CWE-94
+    reason: Rails 动态派发 / PHP preg_replace /e 可执行代码
+    false_positive_risk: 中
+    test_match: ["User.find_by_sql(params[:q])", "model.public_send(params[:m])", "preg_replace('/x/e', $code, $s)"]
+    test_no_match: ["User.find_by(id: 1)"]
+
 weak_sinks:
   - id: W01
     pattern: 'hashlib\.(?:md5|sha1|md4)\s*\(|Crypto\.MD5\s*\(|Crypto\.SHA\s*\('
