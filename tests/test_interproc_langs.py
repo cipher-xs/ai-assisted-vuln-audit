@@ -203,7 +203,11 @@ def test_go_servehttp_and_handlefunc_are_entries():
 def test_go_anonymous_http_handler_seeds_its_params():
     index = _index({"main.go": GO_ANONYMOUS})
     sentinel = interproc._GO_HTTP_ANON_NAME
-    seeds = index.seeds_for("main.go", sentinel)
+    # 每个匿名 handler 现在有独立名字（__go_http_handler__:<line>），避免同文件共享种子
+    keys = [name for (file, name) in index.tainted_params
+            if file == "main.go" and name.startswith(sentinel)]
+    assert keys, index.tainted_params
+    seeds = index.seeds_for("main.go", keys[0])
     assert set(seeds) == {"w", "r"}, index.tainted_params
     assert seeds["r"].state == "reachable"
     # 匿名 handler 里的 path := r… → os.Open(path) 必须判 reachable

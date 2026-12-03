@@ -294,8 +294,10 @@ def _collect_go(file: str, source: str, index: Index) -> None:
         anonymous = _GO_HTTP_ANON_RE.search(line)
         if anonymous:
             params = [anonymous.group("w"), anonymous.group("r")]
-            index.functions.setdefault(_GO_HTTP_ANON_NAME, []).append(
-                FuncInfo(file=file, name=_GO_HTTP_ANON_NAME, lineno=lineno,
+            # 每个匿名 handler 用唯一名字，避免同文件多个 handler 共享种子
+            anon_name = f"{_GO_HTTP_ANON_NAME}:{lineno}"
+            index.functions.setdefault(anon_name, []).append(
+                FuncInfo(file=file, name=anon_name, lineno=lineno,
                          params=params, is_entry=True, lang="go"))
             continue
         header = _GO_FUNC_RE.match(line)

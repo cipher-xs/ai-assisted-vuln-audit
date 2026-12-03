@@ -23,7 +23,19 @@ JAVA/petclinic : rounds=2 propagated=4  analyses=80  | seeded funcs 22  | findin
 - **传播有效**：Go 76 次、Java 4 次按位传播，两轮/五轮内收敛（Java 2 轮）。
 - **没有足够 finding 来验证效果**：chi 只有 2 条（一条 n/a、一条 unknown），petclinic 0 条——这两个仓库本身很干净，规则层几乎无输出，因此**无法**用它们评估误报/漏报。
 
-## 观察到的实现缺陷（按影响排序）
+## 修复后复测（2026-12-03）
+
+- **Java 形参解析已修**：注解（含嵌套括号/默认值）先整体剥离、泛型去重、按顶层逗号切分；
+  `findOwner` 不再出现 `false`，样例：`addPaginationModel(page, model, paginated)`、
+  `processCreationForm(owner, result, redirectAttributes)`。
+- **Go 匿名 handler 独立种子**：名字改为 `__go_http_handler__:<行号>`（chi 上 362 条目 / 275 个不同名字），
+  同文件多个 handler 不再共享 w/r。
+- **rounds=5 不是缺陷**：用 `rounds=10` 复跑仍在第 5 轮停止（第 5 轮已无新增），属正常收敛。
+
+仍未解决：Java 类级注解（`@Controller`）仍把后续方法都当入口（行级拿不到类边界）；
+Go 方法接收者不区分类型。这两条写在 `interproc.py` docstring 的已知限制里。
+
+## 修复前的实现缺陷（按影响排序）
 
 1. **Java 形参解析被注解污染**：`findOwner` 的形参被解析成 `false`（把注解/默认值当成了参数名）。
    docstring 已声明"注解里的逗号会拆错"，但实际是**参数名整体取错**，会让按位映射错位。

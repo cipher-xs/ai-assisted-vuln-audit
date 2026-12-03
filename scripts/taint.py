@@ -325,23 +325,91 @@ def strip_line_comment(line: str) -> str:
     return line
 
 
-def param_names(text: str, lang: str = "go") -> list[str]:
-    """把形参列表拆成形参名（行级近似，不做类型/泛型解析）。
+def _split_top_level(text: str, sep: str = ",") -> list[str]:
+    """按顶层分隔符切分，忽略 <> () [] {} 与字符串里的分隔符。"""
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    quote: str | None = None
+    for ch in text or "":
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ("\"", "'"):
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch in "<([{":
+            depth += 1
+        elif ch in ">)]}":
+            depth = max(0, depth - 1)
+        if ch == sep and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    if buf:
+        parts.append("".join(buf))
+    return parts
 
-    Go：`a, b string` → ["a", "b"]（多参数同类型取每段的第一个词）；
-    Java：`String a, int b` → ["a", "b"]（取每段的最后一个词，允许注解/修饰符）。
-    泛型里的逗号（`Map<String, Integer> m`）会拆错，无法识别的段直接丢弃——
-    这会让后续按位传参的位置发生偏移，属已知降级。
+
+def _strip_annotations(text: str) -> str:
+    """删除 Java 注解（含嵌套括号与默认值），如 @RequestParam(defaultValue = "false")。"""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text[i] != "@":
+            out.append(text[i])
+            i += 1
+            continue
+        i += 1
+        while i < len(text) and (text[i].isalnum() or text[i] in "._"):
+            i += 1
+        if i < len(text) and text[i] == "(":
+            depth = 0
+            while i < len(text):
+                if text[i] == "(":
+                    depth += 1
+                elif text[i] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+    return "".join(out)
+
+
+def _strip_generics(text: str) -> str:
+    previous = None
+    while previous != text:
+        previous = text
+        text = re.sub(r"<[^<>]*>", "", text)
+    return text
+
+
+def param_names(text: str, lang: str = "go") -> list[str]:
+    """把形参列表拆成形参名（行级近似）。
+
+    修复点（2026-12-03）：
+    - Java 注解含嵌套括号/默认值时先整体删除，再把泛型去掉后取最后一个标识符；
+    - 顶层逗号切分（`Map<String, Integer> m` 不再被拆成两段）；
+    - Go 多参数同类型（`a, b string`）与可变参数（`args ...string`）保持原行为。
     """
     names: list[str] = []
-    for item in re.split(r",\s*", (text or "").strip()):
-        item = re.sub(_ANNOTATION_SRC, " ", item).strip()
+    cleaned = _strip_annotations(text or "")
+    for item in _split_top_level(cleaned):
+        item = item.strip()
+        if not item:
+            continue
+        if lang == "java":
+            item = _strip_generics(item)
         tokens = item.split()
         if not tokens:
             continue
-        # Go: `userPath string` → 取第一个；Java: `String userPath` → 取最后一个
         name = tokens[0] if lang != "java" else tokens[-1]
-        name = name.strip().strip("*&[]")
+        name = name.strip().strip("*&[]").rstrip(".")
         if re.fullmatch(r"[A-Za-z_]\w*", name or ""):
             names.append(name)
     return names
