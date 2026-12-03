@@ -37,6 +37,7 @@ from typing import Any
 # 常见输入源：名字像外部输入的，直接视为可控
 _SOURCE_NAME_RE = re.compile(
     r"(?:^|_)(?:user|input|untrusted|request|req|args|kwargs|params|payload|body|"
+    r"upload|files|arguments|tool_call|"
     r"query|form|msg|message|text|raw|content|cmd|command|function_args|"
     r"tool_input|tool_source)(?:$|_)",
     re.IGNORECASE,
@@ -44,6 +45,8 @@ _SOURCE_NAME_RE = re.compile(
 _SOURCE_ATTRS = (
     "request.", "self.request.", "flask.request.", "req.", "os.environ", "sys.argv",
     "input(", "raw_input(", "kwargs", "args.get", "request.args", "request.form",
+    # 上传文件名与 agent 工具参数：真实漏洞样本（letta sources.py / extras.py）的主要来源
+    ".filename", "request.files", "files[", ".arguments", "tool_call",
     "request.json", "request.data", "params[", "argv[",
 )
 _SANITIZER_RE = re.compile(

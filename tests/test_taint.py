@@ -143,3 +143,23 @@ def test_non_flow_category_is_marked_na():
     counts = taint.annotate_findings(findings, 'DB_PASSWORD = "x"\n')
     assert findings[0]["taint"]["state"] == "n/a"
     assert counts == {"n/a": 1}
+
+def test_upload_filename_and_tool_arguments_are_sources():
+    """这两类源来自真实漏洞样本：上传文件名、agent 工具参数。"""
+    upload = (
+        "def save(file):\n"
+        "    path = os.path.join(tempfile.gettempdir(), str(file.filename))\n"
+        "    with open(path, 'wb') as f:\n"
+        "        f.write(b'')\n"
+    )
+    analyzer = taint.analyze(upload)
+    verdict = taint.classify_sink_line(analyzer, 3, "    with open(path, 'wb') as f:")
+    assert verdict["state"] == "reachable", verdict
+
+    tool = (
+        "def read_file(filename):\n"
+        "    return open(filename)\n"
+    )
+    analyzer = taint.analyze(tool)
+    verdict = taint.classify_sink_line(analyzer, 2, "    return open(filename)")
+    assert verdict["state"] == "reachable", verdict
