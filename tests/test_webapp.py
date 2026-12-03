@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -632,8 +633,8 @@ def test_upload_path_traversal_rejected(tmp_path, monkeypatch):
         assert safe.json()["files"] == ["a.py"] or safe.json()["files"] == ["passwd.py"] or len(safe.json()["files"]) == 1
 
 
-def test_upload_scan_end_to_end_with_cleanup(tmp_path, monkeypatch):
-    """上传 .py → 用 upload_id 发起 scan → mock 跑完 → upload_dir 自动清理。"""
+def test_upload_scan_end_to_end_retains_upload(tmp_path, monkeypatch):
+    """上传 .py → 发起 scan → mock 跑完 → 上传目录保留（供源码定位），超过 TTL 才回收。"""
     monkeypatch.setattr(webapp, "UPLOADS_DIR", tmp_path / "uploads")
     monkeypatch.setattr(webapp, "RUNS_DIR", tmp_path / "runs")
     (tmp_path / "uploads").mkdir()
@@ -674,7 +675,14 @@ def test_upload_scan_end_to_end_with_cleanup(tmp_path, monkeypatch):
                 "findings_report.md", "run_manifest.json"):
         assert (run_dir / art).exists(), art
 
-    # upload_dir 应已清理（进程返回后自动删）
+    # 扫描结束 → 上传目录应保留（默认 24h），供源码定位/复核使用
+    assert upload_path.is_dir()
+    # 过期后才回收
+    import os
+    old_ts = time.time() - 25 * 3600
+    os.utime(upload_path, (old_ts, old_ts))
+    removed = webapp._cleanup_expired_uploads(24)
+    assert upload_id in removed
     assert not upload_path.exists(), f"上传目录应被清理，但仍存在：{upload_path}"
 
     # 非法 upload_id 校验
@@ -873,3 +881,29 @@ def test_baseline_path_fallback_after_upload_cleanup(tmp_path, monkeypatch):
 
     items = client.get("/api/runs/run_a/findings", params={"source": "baseline"}).json()["items"]
     assert items[0]["file"] == "deep/x.py", items[0]["file"]
+
+
+def test_upload_ttl_disabled_keeps_old_dirs(tmp_path, monkeypatch):
+    """AUDIT_UPLOAD_TTL_HOURS=0 时关闭自动清理。"""
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    old = uploads / "web_up_old"
+    old.mkdir()
+    os.utime(old, (time.time() - 48 * 3600,) * 2)
+    monkeypatch.setattr(webapp, "UPLOADS_DIR", uploads)
+    assert webapp._cleanup_expired_uploads(0) == []
+    assert old.is_dir()
+
+
+def test_upload_ttl_cleanup_collects_expired_only(tmp_path, monkeypatch):
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    fresh = uploads / "web_up_fresh"
+    stale = uploads / "web_up_stale"
+    fresh.mkdir()
+    stale.mkdir()
+    os.utime(stale, (time.time() - 25 * 3600,) * 2)
+    monkeypatch.setattr(webapp, "UPLOADS_DIR", uploads)
+    removed = webapp._cleanup_expired_uploads(24)
+    assert removed == ["web_up_stale"]
+    assert fresh.is_dir() and not stale.exists()

@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -98,6 +98,10 @@ _MAX_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024        # 单文件 20MB
 _MAX_UPLOAD_TOTAL_BYTES = 50 * 1024 * 1024   # 单次上传累计 50MB
 
+# 上传目录保留时长：扫描结束后不立刻删，保留一段时间供"源码定位/复核"使用。
+# 设 0 关闭自动清理（需要手动 DELETE /api/upload/{id}）。
+UPLOAD_TTL_HOURS = float(os.environ.get("AUDIT_UPLOAD_TTL_HOURS", "24"))
+
 # `/source` 允许回读的文件类型：与切片器的后端语言白名单一致，外加常见文本配置。
 # 没有这层白名单时，任何"被允许当 target 的目录"下的私钥/凭据都能被打开展示。
 _SOURCE_READ_EXTS = {
@@ -133,7 +137,14 @@ _ALLOWED_EXTS = {
 # Windows / POSIX 都要杀的路径穿越序列
 _PATH_TRAVERSAL = re.compile(r"(\.\./|\.\.\\|^/|^\\|^[A-Za-z]:)")
 
-app = FastAPI(title="AI 源码审计可视化平台")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # 进程启动时回收过期上传；不阻塞服务（目录数很少）
+    _cleanup_expired_uploads()
+    yield
+
+
+app = FastAPI(title="AI 源码审计可视化平台", lifespan=_lifespan)
 app.add_middleware(
     TrustedHostMiddleware,
     # "testserver" 是 FastAPI TestClient 默认 Host header，加进来方便集成测试
@@ -869,6 +880,8 @@ async def upload_files(files: list[UploadFile] = File(...)) -> dict[str, Any]:
         written.append(name)
         total += len(data)
 
+    _cleanup_expired_uploads()
+
     return {
         "upload_id": run_name,
         "target": str(upload_dir),
@@ -892,7 +905,8 @@ def cleanup_upload(upload_id: str) -> dict[str, Any]:
 
 @app.get("/api/uploads")
 def list_uploads() -> dict[str, Any]:
-    """列出所有未清理的上传目录（调试用）。"""
+    """列出所有未清理的上传目录（会顺带回收过期目录）。"""
+    _cleanup_expired_uploads()
     if not UPLOADS_DIR.is_dir():
         return {"uploads": []}
     uploads = []
@@ -1464,15 +1478,33 @@ class ScanBody(BaseModel):
     provider: str = "ollama"
     config: str | None = None
     skip_benchmark: bool = True
-    upload_id: str | None = None  # 由上传接口返回的临时目录 id，完成后自动清理
+    upload_id: str | None = None  # 由上传接口返回的临时目录 id；扫描后保留 UPLOAD_TTL_HOURS（默认 24h）
 
 
-def _cleanup_upload_if_match(upload_id: str | None) -> None:
-    if not upload_id or not _NAME_RE.match(upload_id):
-        return
-    target = (UPLOADS_DIR / upload_id).resolve()
-    if target.parent == UPLOADS_DIR.resolve() and target.is_dir():
-        shutil.rmtree(target, ignore_errors=True)
+def _cleanup_expired_uploads(ttl_hours: float | None = None) -> list[str]:
+    """删除超过 TTL 的上传目录；返回被删的目录名。
+
+    TTL <= 0 表示关闭自动清理。只处理 UPLOADS_DIR 下一层的合法目录名，
+    不跟随符号链接，避免误删。
+    """
+    ttl = UPLOAD_TTL_HOURS if ttl_hours is None else ttl_hours
+    if ttl <= 0 or not UPLOADS_DIR.is_dir():
+        return []
+    cutoff = time.time() - ttl * 3600
+    removed: list[str] = []
+    for entry in UPLOADS_DIR.iterdir():
+        if not entry.is_dir() or entry.is_symlink() or not _NAME_RE.match(entry.name):
+            continue
+        try:
+            if entry.stat().st_mtime >= cutoff:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+        removed.append(entry.name)
+    if removed:
+        _logger.info("清理过期上传目录 %d 个：%s", len(removed), ", ".join(removed))
+    return removed
 
 
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
@@ -1483,11 +1515,9 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     if status == "running" and returncode is not None:
         status = "ok" if returncode == 0 else "failed"
         job["status"] = status
-        # 扫描结束 → 如果有上传目录，清理掉（run_all 进程返回后不再访问 target）
-        if job.get("upload_id") and not job.get("_upload_cleaned") and status == "ok":
-            # 只在成功时清理：失败时保留上传目录，用户可以直接重试同一份输入
-            _cleanup_upload_if_match(job["upload_id"])
-            job["_upload_cleaned"] = True
+        # 扫描结束后**不立即删除**上传目录：保留 UPLOAD_TTL_HOURS 供源码定位/复核，
+        # 过期由 _cleanup_expired_uploads() 统一清理。
+        job["upload_retained"] = bool(job.get("upload_id"))
     manifest = _read_json(run_dir / "run_manifest.json") or {}
     if manifest.get("status") and status != "running":
         status = manifest["status"]
