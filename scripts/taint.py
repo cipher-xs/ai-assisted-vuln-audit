@@ -19,6 +19,13 @@ LLM 不适合回答"这个变量是否可控"（它给不出可复现路径）�
 刻意不输出 "unreachable"：切片边界外的数据流看不到，说"不可达"就是撒谎。
 
 支持 Python（ast，精确到语句顺序）与 Go/Java（行级启发式）。
+
+Go/Java 的跨文件模式
+--------------------
+`analyze(source, "go"|"java", file=..., seeds_for=...)` 会走行级启发式，并按
+`seeds_for(file, 函数名)` 只把**被传播到**的形参当可控；不传 `seeds_for` 时保持
+单文件过近似（所有形参视为可控）。行级近似不做类型解析，同名重载/同文件多函数
+共用作用域等已知误差见 `interproc` 模块 docstring。
 """
 
 from __future__ import annotations
@@ -245,6 +252,24 @@ class _PyAnalyzer:
             return Taint("constant", "literal")
         return Taint("unknown", f"var:{var}")
 
+    def taint_text(self, lineno: int, text: str) -> Taint | None:
+        """对一段源码文本求值（Go/Java 没有 ast，只能看标识符）。
+
+        先去掉字符串字面量（`Get("p")` 里的 `p` 不是变量），再按出现顺序找
+        第一个在环境里的标识符。找不到就返回 None（切片外来源 → 不传播）。
+        """
+        if not text or not text.strip():
+            return None
+        body = _STRING_LITERAL_RE.sub('""', text)
+        if _SANITIZER_RE.search(body):
+            return Taint("sanitized", f"expr:{text.strip()[:40]}")
+        keys = [k for k in self.snapshots if k <= lineno]
+        env = self.snapshots[max(keys)] if keys else {}
+        for ident in re.findall(r"[A-Za-z_]\w*", body):
+            if ident in env:
+                return env[ident].extend(f"arg:{ident}")
+        return None
+
 
 def _unparse(node: ast.AST | None) -> str:
     if node is None:
@@ -259,34 +284,109 @@ def _unparse(node: ast.AST | None) -> str:
 # 行级启发式（Go / Java 等无 ast 的语言）
 # ----------------------------------------------------------------------------
 _GO_JAVA_PARAM_RE = re.compile(
-    r"^\s*(?:func\s+(?P<go>[A-Za-z_]\w*)\s*\((?P<goargs>[^)]*)\)"
+    r"^\s*(?:func\s+(?:\(\s*[^)]*?\s*\)\s*)?(?P<go>[A-Za-z_]\w*)\s*\((?P<goargs>[^)]*)\)"
     r"|(?:public|private|protected|static|final|\s)+\s*[\w<>\[\]]+\s+(?P<java>[A-Za-z_]\w*)\s*\((?P<javaargs>[^)]*)\))"
 )
+# 匿名 http handler：`func(w http.ResponseWriter, r *http.Request)`。
+# 它不是具名函数（拿不到函数名做种子查询），但 w/r 由 net/http 注入，
+# 属于"入口参数"，因此行级直接当可控源处理（与具名入口同一档）。
+_GO_HTTP_HANDLER_RE = re.compile(
+    r"\bfunc\s*\(\s*(?P<w>[A-Za-z_]\w*)\s+http\.ResponseWriter\s*,"
+    r"\s*(?P<r>[A-Za-z_]\w*)\s+\*?\s*http\.Request\s*\)"
+)
 _ASSIGN_RE = re.compile(r"^\s*(?:let|var|const)?\s*(?P<name>[A-Za-z_]\w*)\s*(?::=|=)\s*(?P<expr>.+)$")
+_STRING_LITERAL_RE = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`[^`]*`", re.S)
+_ANNOTATION_SRC = r"@[A-Za-z_]\w*(?:\s*\([^)]*\))?"
 
 
-def _line_heuristic(source: str) -> _PyAnalyzer:
-    """Go/Java 的降级路径：函数参数视为可控源，按行传播赋值。"""
+def strip_line_comment(line: str) -> str:
+    """去掉 `//` 行注释（引号内的 `//` 不算，如 "http://..."）。
+
+    行级分析里注释掉的代码不是调用边/形参，必须去掉；块注释暂不处理（已知限制）。
+    """
+    quote = ""
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote:
+            if char == "\\":
+                i += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'`":
+            quote = char
+        elif char == "/" and line[i + 1:i + 2] == "/":
+            return line[:i]
+        i += 1
+    return line
+
+
+def param_names(text: str, lang: str = "go") -> list[str]:
+    """把形参列表拆成形参名（行级近似，不做类型/泛型解析）。
+
+    Go：`a, b string` → ["a", "b"]（多参数同类型取每段的第一个词）；
+    Java：`String a, int b` → ["a", "b"]（取每段的最后一个词，允许注解/修饰符）。
+    泛型里的逗号（`Map<String, Integer> m`）会拆错，无法识别的段直接丢弃——
+    这会让后续按位传参的位置发生偏移，属已知降级。
+    """
+    names: list[str] = []
+    for item in re.split(r",\s*", (text or "").strip()):
+        item = re.sub(_ANNOTATION_SRC, " ", item).strip()
+        tokens = item.split()
+        if not tokens:
+            continue
+        # Go: `userPath string` → 取第一个；Java: `String userPath` → 取最后一个
+        name = tokens[0] if lang != "java" else tokens[-1]
+        name = name.strip().strip("*&[]")
+        if re.fullmatch(r"[A-Za-z_]\w*", name or ""):
+            names.append(name)
+    return names
+
+
+def _line_heuristic(source: str, file: str | None = None, seeds_for=None) -> _PyAnalyzer:
+    """Go/Java 的降级路径：按行传播赋值。
+
+    不带 `seeds_for` 时函数参数视为可控源（单文件过近似）；带 `seeds_for` 时
+    只把跨文件传播到的参数当可控，其余保持 unknown（与 Python 跨文件模式一致）。
+    """
     analyzer = _PyAnalyzer.__new__(_PyAnalyzer)
     analyzer.source = source
+    analyzer.file = file
+    analyzer.seeds_for = seeds_for
     analyzer.tree = None
     analyzer.snapshots = {}
     env: dict[str, Taint] = {}
+    injected: set[str] = set()
     for lineno, line in enumerate(source.splitlines(), 1):
+        line = strip_line_comment(line)
         analyzer.snapshots[lineno] = dict(env)
+        handler = _GO_HTTP_HANDLER_RE.search(line)
+        if handler:
+            for name in (handler.group("w"), handler.group("r")):
+                env[name] = Taint("reachable", f"entry:http-handler:{name}")
+            injected.update((handler.group("w"), handler.group("r")))
+            continue
         match = _GO_JAVA_PARAM_RE.match(line)
         if match:
             is_go = match.group("go") is not None
             args = match.group("goargs") if is_go else match.group("javaargs")
-            for item in re.split(r",\s*", (args or "").strip()):
-                tokens = item.strip().split()
-                if not tokens:
-                    continue
-                # Go: `userPath string` → 取第一个；Java: `String userPath` → 取最后一个
-                name = tokens[0] if is_go else tokens[-1]
-                name = name.strip("*&[]")
-                if re.fullmatch(r"[A-Za-z_]\w*", name or ""):
+            func_name = match.group("go") if is_go else match.group("java")
+            seeds: dict[str, Taint] = {}
+            if seeds_for is not None:
+                # 换函数就换作用域：先摘掉上一个函数注入的形参，避免跨函数串味
+                for name in injected:
+                    env.pop(name, None)
+                injected = set()
+                if file and func_name:
+                    seeds = seeds_for.seeds_for(file, func_name) or {}
+            for name in param_names(args or "", "go" if is_go else "java"):
+                if seeds_for is None:
                     env[name] = Taint("reachable", f"param:{name}")
+                elif name in seeds:
+                    env[name] = seeds[name]
+                if seeds_for is not None:
+                    injected.add(name)
             continue
         assigned = _ASSIGN_RE.match(line)
         if not assigned:
@@ -307,13 +407,33 @@ def _line_heuristic(source: str) -> _PyAnalyzer:
 # ----------------------------------------------------------------------------
 # 对外接口
 # ----------------------------------------------------------------------------
+# 行级启发式的语言（没有可用的 ast 解析器）
+LINE_LEVEL_LANGS = {"go", "golang", "java"}
+# 会用到跨文件种子的语言：其他语言（js/php/...）interproc 不建图，传了种子只会
+# 把形参从"单文件过近似 = reachable"降成 unknown，属于无谓的行为变化。
+SEEDED_LANGS = LINE_LEVEL_LANGS | {"python", "py"}
+
+
 def analyze(source: str, lang: str = "python", file: str | None = None,
             seeds_for=None) -> _PyAnalyzer:
+    language = str(lang or "").lower()
+    if language in LINE_LEVEL_LANGS:
+        # Go/Java 显式走行级启发式：不要靠"ast.parse 恰好失败"来决定路径
+        return _line_heuristic(source, file=file, seeds_for=seeds_for)
     analyzer = _PyAnalyzer(source, file=file, seeds_for=seeds_for)
     if analyzer.tree is not None:
         analyzer._walk(analyzer.tree.body, {})
         return analyzer
-    return _line_heuristic(source)
+    # 语法不完整（切片从函数中间开始）或根本不是 Python：退回行级启发式
+    return _line_heuristic(source, file=file,
+                           seeds_for=seeds_for if language in SEEDED_LANGS else None)
+
+
+def taint_of_expr(analyzer, lineno: int, expr) -> Taint | None:
+    """对调用点实参求污点：Python 传 ast 节点，Go/Java 传源码文本。"""
+    if isinstance(expr, str):
+        return analyzer.taint_text(lineno, expr)
+    return analyzer.taint_at(lineno, expr)
 
 
 _SINK_ARG_RE = re.compile(

@@ -10,6 +10,9 @@
 
 ### Added
 
+- **跨文件传播支持 Go / Java**（行级近似）：入口判定（Go `main`/`ServeHTTP`/http handler；
+  Java `main` 与 Spring 注解）、按位一跳传播、可迭代不动点；已知限制写在 `interproc.py` docstring
+  （重载/构造器/泛型/类级注解等）。测试：`tests/test_interproc_langs.py`（13 个）。
 - **跨文件数据流** `scripts/interproc.py`：入口函数（路由装饰器/click 命令/main）的参数沿调用边
   按位传播到 helper 形参，迭代到不动点。`run_baseline --interproc` 启用；实测 letta 仓库
   206 次传播 / 3 轮收敛。
