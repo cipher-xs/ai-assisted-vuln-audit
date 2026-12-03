@@ -944,7 +944,8 @@ def test_source_retention_for_upload_and_expired(tmp_path, monkeypatch):
 
 
 def test_static_assets_are_revalidated():
-    """前端更新后不能被浏览器旧缓存盖住：静态资源必须 no-cache。"""
+    """前端更新后不能被浏览器旧缓存盖住：页面与静态资源都必须 no-cache。"""
     resp = client.get("/static/app.js")
     assert resp.status_code == 200
     assert "no-cache" in resp.headers.get("Cache-Control", "")
+    assert "no-cache" in client.get("/").headers.get("Cache-Control", "")

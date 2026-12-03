@@ -159,7 +159,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     # 静态资源每次重新校验：否则改完前端后，浏览器会继续用旧 app.js，
     # 表现为"新功能没出现/数字对不上"（已实际踩到一次）。
-    if request.url.path.startswith("/static/"):
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
     response.headers.setdefault(
         "Content-Security-Policy",
