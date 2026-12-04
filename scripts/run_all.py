@@ -281,6 +281,11 @@ def run_pipeline(
     if step1.get("error"):
         manifest["steps"]["slice"]["error"] = step1["error"]
     gate_ok, gate_msg = _gate_check(slices_path)
+    if not gate_ok and slices_path.exists() and slices_path.stat().st_size == 0:
+        # 空产物几乎总是"没有任何文件命中 include_ext"，报"文件过小"会误导
+        gate_msg = ("0 个切片：目标里没有匹配 include_ext 的源码文件"
+                    "（XML 只收录含 <mapper> 的 MyBatis 映射文件；"
+                    "其它语言需在 config.yaml 的 slice.include_ext 中开启）")
     if not gate_ok:
         manifest["status"] = "failed"
         manifest["error"] = f"slice 门控失败：{gate_msg}"

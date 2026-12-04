@@ -114,6 +114,12 @@ rules:
     pattern: 'preg_replace\s*\([^)\n]*/e|create_function\s*\(|assert\s*\(\s*\$'
     rationale: PHP 代码执行类函数/修饰符（/e、create_function、assert）
 
+  - id: B-MYBATIS-01
+    category: sql_injection
+    cwe: CWE-89
+    pattern: '\$\{[^}\n]+\}'
+    rationale: MyBatis XML 中的 ${} 是字符串拼接（非预编译参数），可造成 SQL 注入
+
   - id: B-CRYPTO-01
     category: weak_crypto
     cwe: CWE-327
@@ -136,7 +142,7 @@ rules:
     # 回环地址不是"传输被监听"的问题：真实代码里 http://127.0.0.1 极其常见，
     # 不加这个例外会产生大量无意义告警（Semgrep 官方规则同样排除 localhost）。
     pattern: >-
-      ["']http://(?!127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])[^"'\n]+["']
+      ["']http://(?!127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|mybatis\.org|w3\.org|springframework\.org)[^"'\n]+["']
     rationale: 明文 http:// URL 字面量（已排除回环地址）
 
   - id: B-PATH-01

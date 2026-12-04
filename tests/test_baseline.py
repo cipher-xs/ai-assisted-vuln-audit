@@ -193,3 +193,14 @@ def test_framework_sinks_across_languages():
     # 安全写法不应命中
     assert run_baseline.scan_slice("cursor.execute('select 1')\n", rules) == []
     assert run_baseline.scan_slice("User.find_by(id: 1)\n", rules) == []
+
+def test_mybatis_dollar_placeholder():
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    found = run_baseline.scan_slice("order by ${sql}\n", rules)
+    assert any(f["category"] == "sql_injection" for f in found), found
+    assert run_baseline.scan_slice("where id = #{id}\n", rules) == []
+
+def test_xml_schema_urls_are_not_weak_transport():
+    rules = run_baseline.load_rules(run_baseline.RULES_DEFAULT)
+    dtd = '<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">\n'
+    assert run_baseline.scan_slice(dtd, rules) == []

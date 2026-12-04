@@ -51,6 +51,7 @@ slice:
     - .scala
     - .rb
     - .php
+    - .xml        # MyBatis mapper（只收录含 <mapper> 的文件）
     - .cs
     - .c
     - .cpp

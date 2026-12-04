@@ -208,6 +208,16 @@ strong_sinks:
     test_match: ["User.find_by_sql(params[:q])", "model.public_send(params[:m])", "preg_replace('/x/e', $code, $s)"]
     test_no_match: ["User.find_by(id: 1)"]
 
+  - id: S20
+    pattern: '\$\{[^}\n]+\}'
+    languages: [xml]
+    category: sql_injection
+    cwe: CWE-89
+    reason: MyBatis ${} 字符串拼接（非 #{} 预编译参数）
+    false_positive_risk: 中
+    test_match: ["order by ${sql}", "where id = ${id}"]
+    test_no_match: ["where id = #{id}"]
+
 weak_sinks:
   - id: W01
     pattern: 'hashlib\.(?:md5|sha1|md4)\s*\(|Crypto\.MD5\s*\(|Crypto\.SHA\s*\('

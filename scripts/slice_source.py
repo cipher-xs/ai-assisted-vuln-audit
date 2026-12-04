@@ -73,6 +73,13 @@ def discover_files(target: Path, include_ext: list[str], exclude_dir: list[str])
         ext = p.suffix.lower()
         if ext not in include_ext:
             continue
+        # XML 噪声太大（pom/logback/spring 配置），只收 MyBatis 映射文件
+        if ext == ".xml":
+            try:
+                if b"<mapper" not in p.read_bytes()[:4096].lower():
+                    continue
+            except OSError:
+                continue
         files.append(p)
     return sorted(files)
 
