@@ -609,7 +609,7 @@ def _finding_view(f: dict[str, Any], reviews: dict[str, Any],
     return {
         "id": fid,
         "file": meta.get("file"),
-        "line": f.get("_abs_line") or f.get("line_hint"),
+        "line": f.get("_abs_line") or f.get("snippet_line") or f.get("line_hint"),
         "line_hint": f.get("line_hint"),
         "chunk": {"line_start": meta.get("line_start"), "line_end": meta.get("line_end")},
         "category": f.get("category"),
@@ -1461,7 +1461,7 @@ def run_quality(name: str) -> dict[str, Any]:
         return {
             "id": _finding_id(f),
             "file": meta.get("file"),
-            "line": f.get("_abs_line") or f.get("line_hint"),
+            "line": f.get("_abs_line") or f.get("snippet_line") or f.get("line_hint"),
             "category": f.get("category"),
             "verification": verification,
             "snippet": (f.get("snippet") or "")[:200],

@@ -956,3 +956,12 @@ def test_ui_version_endpoint_exposes_build():
     resp = client.get("/api/ui-version")
     assert resp.status_code == 200
     assert resp.json()["build"].isdigit()
+
+def test_finding_view_prefers_absolute_snippet_line():
+    """基线结果没有 _abs_line，必须用绝对 snippet_line，而不是 chunk 相对 line_hint。"""
+    view = webapp._finding_view(
+        {"_chunk_meta": {"file": "m.xml", "line_start": 101},
+         "snippet": "${sql}", "category": "sql_injection",
+         "snippet_line": 163, "line_hint": 63},
+        {}, None)
+    assert view["line"] == 163, view
