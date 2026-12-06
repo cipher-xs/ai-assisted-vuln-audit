@@ -384,3 +384,22 @@ def test_slice_sidecar_lists_skipped_files(tmp_path):
     assert meta["files_sliced"] == 1
     assert meta["chunks"] >= 1
     assert any(item["file"].endswith("huge.py") for item in meta["skipped"])
+
+def test_incremental_reuses_previous_run(tmp_path):
+    """P0-2 验收：未改代码 + --incremental 重跑，模型调用必须为 0。"""
+    target = tmp_path / "t"
+    target.mkdir()
+    (target / "a.py").write_text("eval(x)\n", encoding="utf-8")
+    base = [sys.executable, str(ROOT / "scripts" / "run_all.py"),
+            "--target", str(target), "--provider", "mock", "--skip-benchmark"]
+    first = tmp_path / "run1"
+    assert subprocess.run(base + ["--output-dir", str(first)], cwd=ROOT,
+                          capture_output=True, timeout=180).returncode == 0
+    second = tmp_path / "run2"
+    done = subprocess.run(base + ["--output-dir", str(second), "--incremental"], cwd=ROOT,
+                          capture_output=True, timeout=180)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    manifest = json.loads((second / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["incremental"]["from"] == first.name
+    assert manifest["metrics"]["model_calls"] == 0
+    assert manifest["metrics"]["cache_hits"] >= 1

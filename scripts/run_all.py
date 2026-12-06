@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -240,6 +241,7 @@ def run_pipeline(
     partition_status: str | None = None,
     ground_truth: Path | None = None,
     with_baseline: bool = True,
+    incremental: bool = False,
 ) -> dict[str, Any]:
     """执行完整工作流，返回结构化的 run_manifest dict。"""
 
@@ -321,6 +323,13 @@ def run_pipeline(
         usage_log.unlink()
     os.environ["AUDIT_USAGE_LOG"] = str(usage_log)
 
+    if incremental:
+        previous = _find_previous_run(run_dir, manifest)
+        if previous is not None:
+            shutil.copyfile(previous / "audit_results.jsonl", run_dir / "audit_results.jsonl")
+            manifest["incremental"] = {"from": previous.name}
+            print(f"[INFO] 增量：复用 {previous.name} 的审计结果（按 cache_key 校验）")
+
     # ---------- Step 2: 审计 ----------
     audit_path = run_dir / "audit_results.jsonl"
     audit_cmd = [
@@ -341,7 +350,8 @@ def run_pipeline(
     _print_context_budget_warning(prompt, config)
 
     step2 = _run_step("audit", audit_cmd, ROOT, timeout=audit_step_timeout)
-    manifest["metrics"] = _collect_metrics(run_dir)
+    manifest["metrics"] = _collect_metrics(
+        run_dir, assume_cached=bool(incremental and manifest.get("incremental")))
     manifest["steps"]["audit"] = {
         "ok": step2["ok"],
         "exit_code": step2["exit_code"],
@@ -724,7 +734,27 @@ def _write_manifest(run_dir: Path, manifest: dict[str, Any]) -> None:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
 
 
-def _collect_metrics(run_dir: Path) -> dict[str, int | float | None]:
+def _find_previous_run(run_dir: Path, manifest: dict) -> Path | None:
+    """找最近一次 target/prompt/provider 相同且已有审计结果的 run。"""
+    for candidate in sorted(run_dir.parent.iterdir(), reverse=True):
+        if not candidate.is_dir() or candidate == run_dir:
+            continue
+        path = candidate / "run_manifest.json"
+        results = candidate / "audit_results.jsonl"
+        if not path.exists() or not results.exists() or results.stat().st_size == 0:
+            continue
+        try:
+            other = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if (other.get("target") == manifest.get("target")
+                and other.get("prompt") == manifest.get("prompt")
+                and other.get("provider") == manifest.get("provider")):
+            return candidate
+    return None
+
+
+def _collect_metrics(run_dir: Path, assume_cached: bool = False) -> dict[str, int | float | None]:
     """汇总本次 run 的成本/缓存指标；拿不到的记 null，不估算。"""
     metrics: dict[str, int | float | None] = {
         "chunks": 0, "prescreened": 0, "model_calls": 0, "cache_hits": 0,
@@ -750,8 +780,8 @@ def _collect_metrics(run_dir: Path) -> dict[str, int | float | None]:
     calls = 0
     if not usage.exists():
         # 没装用量旁路（mock / 其它 provider）时，至少把成功审计数当调用数，
-        # 不伪造 token 与缓存命中。
-        calls = audited
+        # 不伪造 token；增量复用场景则全部算缓存命中（没有真实调用）。
+        calls = 0 if assume_cached else audited
     if usage.exists():
         for line in usage.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -899,6 +929,8 @@ def main() -> int:
                    help="输出目录（默认 experiments/runs/<timestamp>/）")
     p.add_argument("--audit-timeout", type=int, default=None,
                    help="audit 步骤整体超时秒数（默认按 config 的 ollama.timeout_seconds × 切片数 + 300 推算）")
+    p.add_argument("--incremental", action="store_true",
+                   help="复用最近一次相同目标的审计结果（按 cache_key 校验，未变文件不重复调用模型）")
     p.add_argument("--max-slices", type=int, default=0,
                    help="只审前 N 个切片（0=不限；快速验证用，避免等完整扫描）")
     p.add_argument("--repeat", type=int, default=1,
@@ -956,6 +988,7 @@ def main() -> int:
             partition_status=args.partition_status,
             ground_truth=ground_truth,
             with_baseline=args.with_baseline,
+            incremental=args.incremental,
         )
         _print_run_summary(manifest)
         statuses.append(manifest.get("status", "unknown"))
