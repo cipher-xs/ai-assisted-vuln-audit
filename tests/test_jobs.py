@@ -71,3 +71,34 @@ def test_audit_log_chain_and_tamper(tmp_path):
     lines[0] = lines[0].replace("run1", "run2")
     (tmp_path / "audit.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert log.verify() is False
+
+def test_queue_payload_migration_and_fifo_order(tmp_path):
+    """旧表补 payload 列可重入；queued 按创建顺序出队。"""
+    import sqlite3
+    db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE jobs (id TEXT PRIMARY KEY, run_name TEXT NOT NULL,"
+        " status TEXT NOT NULL, stage TEXT, attempt INTEGER NOT NULL DEFAULT 1,"
+        " pid INTEGER, exit_code INTEGER, error TEXT,"
+        " cancel_requested INTEGER NOT NULL DEFAULT 0, timeout_s INTEGER,"
+        " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO jobs(id, run_name, status, created_at, updated_at)"
+                 " VALUES ('old','run_old','ok','2026-01-01T00:00:00','2026-01-01T00:00:00')")
+    conn.commit()
+    conn.close()
+
+    store = jobs.JobStore(db)          # 迁移
+    reopened = jobs.JobStore(db)       # 可重入
+    assert store.get("old")["status"] == "ok"
+
+    reopened.enqueue("q1", "run_q1", {"cmd": ["a"]}, timeout_s=11)
+    reopened.enqueue("q2", "run_q2", {"cmd": ["b"]}, timeout_s=22)
+    first = reopened.next_queued()
+    assert first["id"] == "q1" and first["timeout_s"] == 11
+    assert json.loads(first["payload"]) == {"cmd": ["a"]}
+    reopened.start_queued("q1", pid=4321)
+    assert reopened.get("q1")["status"] == "running"
+    assert reopened.next_queued()["id"] == "q2"
+    reopened.cancel("q2")
+    assert reopened.next_queued() is None

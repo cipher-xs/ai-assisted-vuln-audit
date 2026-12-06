@@ -5,6 +5,7 @@ running/queued 一律标记为 interrupted，用户可重新发起或续跑。
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import datetime
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     error TEXT,
     cancel_requested INTEGER NOT NULL DEFAULT 0,
     timeout_s INTEGER,
+    payload TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 )
@@ -45,6 +47,10 @@ class JobStore:
         self._lock = threading.Lock()
         with self._connect() as conn:
             conn.execute(_SCHEMA)
+            try:  # 旧库补列；可重复执行
+                conn.execute("ALTER TABLE jobs ADD COLUMN payload TEXT")
+            except sqlite3.OperationalError:
+                pass
             # 上次进程退出时还在 running 的任务：没有进程可接管，明确标中断
             conn.execute(
                 "UPDATE jobs SET status='interrupted', "
@@ -88,6 +94,27 @@ class JobStore:
         cols = ", ".join(f"{k}=?" for k in fields)
         with self._lock, self._connect() as conn:
             conn.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), job_id))
+
+    def enqueue(self, job_id: str, run_name: str, payload: dict,
+                timeout_s: int | None = None) -> None:
+        now = _now()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO jobs(id, run_name, status, stage, timeout_s, payload,"
+                " created_at, updated_at) VALUES (?, ?, 'queued', 'queued', ?, ?, ?, ?)",
+                (job_id, run_name,
+                 timeout_s if timeout_s is not None else self.default_timeout_s,
+                 json.dumps(payload or {}, ensure_ascii=False), now, now))
+
+    def next_queued(self) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE status='queued'"
+                " ORDER BY created_at ASC, rowid ASC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def start_queued(self, job_id: str, pid: int | None) -> None:
+        self.update(job_id, status="running", stage="slice", pid=pid, error=None)
 
     def finish(self, job_id: str, status: str, error: str | None = None,
                exit_code: int | None = None) -> None:
