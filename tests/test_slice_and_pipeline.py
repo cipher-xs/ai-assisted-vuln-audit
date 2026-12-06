@@ -403,3 +403,19 @@ def test_incremental_reuses_previous_run(tmp_path):
     assert manifest["incremental"]["from"] == first.name
     assert manifest["metrics"]["model_calls"] == 0
     assert manifest["metrics"]["cache_hits"] >= 1
+
+def test_resource_limits_fail_fast(tmp_path):
+    """P0-5：超过 --max-files 时失败，错误里写清阈值与实际值。"""
+    target = tmp_path / "t"
+    target.mkdir()
+    (target / "a.py").write_text("eval(a)\n", encoding="utf-8")
+    (target / "b.py").write_text("eval(b)\n", encoding="utf-8")
+    out = tmp_path / "run"
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "run_all.py"),
+         "--target", str(target), "--provider", "mock", "--skip-benchmark",
+         "--max-files", "1", "--output-dir", str(out)],
+        cwd=ROOT, capture_output=True, timeout=180)
+    manifest = json.loads((out / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["status"] == "failed"
+    assert "--max-files" in manifest["error"] and "2 > 1" in manifest["error"]

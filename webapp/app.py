@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import jobs as _jobs_store
+import audit_log as _audit_mod
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS_DIR = ROOT / "experiments" / "runs"
@@ -177,6 +178,8 @@ async def add_security_headers(request: Request, call_next):
 _review_lock = threading.Lock()
 _scan_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
+_AUDIT = _audit_mod.AuditLog(
+    Path(os.environ.get("AUDIT_LOG_PATH", str(ROOT / "experiments" / "audit.log"))))
 _STORE = _jobs_store.JobStore(
     Path(os.environ.get("AUDIT_JOBS_DB", str(ROOT / "experiments" / "jobs.db"))))
 _logger = logging.getLogger("webapp")
@@ -1796,6 +1799,8 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
         _jobs[job["id"]] = job
         _STORE.create(job["id"], run_dir.name)
         _STORE.update(job["id"], pid=proc.pid)
+    _AUDIT.append("local", "scan.start", run_dir.name,
+                  provider=body.provider, target_path=str(target.resolve()))
     return {"job_id": job["id"], "run_name": job["run_name"]}
 
 
@@ -1813,7 +1818,13 @@ def stop_scan(job_id: str) -> dict[str, Any]:
     _kill_process_tree(job["proc"])
     job["status"] = "stopped"
     _STORE.cancel(job_id)
+    _AUDIT.append("local", "scan.cancel", job.get("run_name") or job_id)
     return {"job_id": job_id, "status": "stopped", "run_name": job["run_name"]}
+
+
+@app.get("/api/audit")
+def read_audit(limit: int = Query(default=100, ge=1, le=1000)) -> dict[str, Any]:
+    return {"entries": _AUDIT.tail(limit), "chain_ok": _AUDIT.verify()}
 
 
 # ---------- 静态页面 ----------

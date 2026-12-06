@@ -58,3 +58,16 @@ def test_collect_metrics_counts_calls_cache_and_tokens(tmp_path):
     assert metrics["cache_hits"] == 1          # 2 个成功非预筛 - 1 次真实调用
     assert metrics["prompt_tokens"] == 100
     assert metrics["completion_tokens"] == 20
+
+def test_audit_log_chain_and_tamper(tmp_path):
+    import audit_log
+    log = audit_log.AuditLog(tmp_path / "audit.log")
+    log.append("local", "scan.start", "run1")
+    log.append("local", "scan.cancel", "run1")
+    assert log.verify() is True
+    assert log.tail(1)[0]["action"] == "scan.cancel"
+    # 篡改中间一条 → 链校验失败
+    lines = (tmp_path / "audit.log").read_text(encoding="utf-8").splitlines()
+    lines[0] = lines[0].replace("run1", "run2")
+    (tmp_path / "audit.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert log.verify() is False

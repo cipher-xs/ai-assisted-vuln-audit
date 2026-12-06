@@ -242,6 +242,8 @@ def run_pipeline(
     ground_truth: Path | None = None,
     with_baseline: bool = True,
     incremental: bool = False,
+    max_files: int = 0,
+    max_total_bytes: int = 0,
 ) -> dict[str, Any]:
     """执行完整工作流，返回结构化的 run_manifest dict。"""
 
@@ -322,6 +324,14 @@ def run_pipeline(
     if usage_log.exists():
         usage_log.unlink()
     os.environ["AUDIT_USAGE_LOG"] = str(usage_log)
+
+    limit_error = _check_limits(run_dir, max_files, max_total_bytes)
+    if limit_error:
+        manifest["status"] = "failed"
+        manifest["error"] = limit_error
+        manifest["finished_at"] = datetime.now().isoformat()
+        _write_manifest(run_dir, manifest)
+        return manifest
 
     if incremental:
         previous = _find_previous_run(run_dir, manifest)
@@ -754,6 +764,31 @@ def _find_previous_run(run_dir: Path, manifest: dict) -> Path | None:
     return None
 
 
+def _check_limits(run_dir: Path, max_files: int, max_total_bytes: int) -> str | None:
+    """切片后立即检查资源上限；返回错误信息或 None。"""
+    if not max_files and not max_total_bytes:
+        return None
+    path = run_dir / "slices.jsonl"
+    if not path.exists():
+        return None
+    files: set[str] = set()
+    total = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        files.add(str(row.get("file")))
+        total += len(row.get("source_chunk") or "")
+    if max_files and len(files) > max_files:
+        return f"资源上限：文件数 {len(files)} > {max_files}（--max-files）"
+    if max_total_bytes and total > max_total_bytes:
+        return f"资源上限：源码字节上界 {total} > {max_total_bytes}（--max-total-bytes）"
+    return None
+
+
 def _collect_metrics(run_dir: Path, assume_cached: bool = False) -> dict[str, int | float | None]:
     """汇总本次 run 的成本/缓存指标；拿不到的记 null，不估算。"""
     metrics: dict[str, int | float | None] = {
@@ -929,6 +964,10 @@ def main() -> int:
                    help="输出目录（默认 experiments/runs/<timestamp>/）")
     p.add_argument("--audit-timeout", type=int, default=None,
                    help="audit 步骤整体超时秒数（默认按 config 的 ollama.timeout_seconds × 切片数 + 300 推算）")
+    p.add_argument("--max-files", type=int, default=0,
+                   help="切片阶段的最大文件数，超过即失败（0=不限制）")
+    p.add_argument("--max-total-bytes", type=int, default=0,
+                   help="切片源码总字节上限（按切片内容上界估算，0=不限制）")
     p.add_argument("--incremental", action="store_true",
                    help="复用最近一次相同目标的审计结果（按 cache_key 校验，未变文件不重复调用模型）")
     p.add_argument("--max-slices", type=int, default=0,
@@ -989,6 +1028,8 @@ def main() -> int:
             ground_truth=ground_truth,
             with_baseline=args.with_baseline,
             incremental=args.incremental,
+            max_files=args.max_files,
+            max_total_bytes=args.max_total_bytes,
         )
         _print_run_summary(manifest)
         statuses.append(manifest.get("status", "unknown"))
