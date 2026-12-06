@@ -42,12 +42,12 @@ def test_union_merge_counts_on_synthetic(tmp_path):
     ds = tmp_path / "ds"
     ds.mkdir()
     rows = [
-        {"id": "T1", "source": {"repo": "r", "path": "sub/a.py", "line": 10, "license": "MIT"},
+        {"id": "T1", "source": {"repo": "r", "path": "a.py", "line": 10, "license": "MIT"},
          "sample": {"language": "python", "category": "command_injection"},
          "truth": {"label": "vuln", "exploitability": "unknown", "difficulty": "L2"},
          "annotation": {"annotators": ["a"], "agreement": "resolved", "confidence": "high"},
          "split": "holdout"},
-        {"id": "T2", "source": {"repo": "r", "path": "sub/b.py", "line": 20, "license": "MIT"},
+        {"id": "T2", "source": {"repo": "r", "path": "b.py", "line": 20, "license": "MIT"},
          "sample": {"language": "python", "category": "sql_injection"},
          "truth": {"label": "vuln", "exploitability": "unknown", "difficulty": "L2"},
          "annotation": {"annotators": ["a"], "agreement": "resolved", "confidence": "high"},
