@@ -67,6 +67,32 @@ def test_union_merge_counts_on_synthetic(tmp_path):
     llm.write_text(result("b.py", 20, "sql_injection") + "\n", encoding="utf-8")
 
     only_rules = eval_union.evaluate(ds, [rules])
-    assert (only_rules["tp"], only_rules["fp"], only_rules["fn"]) == (1, 1, 1)
+    # 数据集只覆盖 command_injection/sql_injection；xss 不计入 FP
+    assert (only_rules["tp"], only_rules["fp"], only_rules["fn"]) == (1, 0, 1)
+    assert only_rules["ignored_categories"] == 1
     merged = eval_union.evaluate(ds, [rules, llm])
-    assert (merged["tp"], merged["fp"], merged["fn"]) == (2, 1, 0)
+    assert (merged["tp"], merged["fp"], merged["fn"]) == (2, 0, 0)
+
+
+def test_union_cli_runs_offline(tmp_path):
+    import subprocess
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    row = {"id": "T1", "source": {"repo": "r", "path": "a.py", "line": 10, "license": "MIT"},
+           "sample": {"language": "python", "category": "command_injection"},
+           "truth": {"label": "vuln", "exploitability": "unknown", "difficulty": "L2"},
+           "annotation": {"annotators": ["a"], "agreement": "resolved", "confidence": "high"},
+           "split": "holdout"}
+    (ds / "samples.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    res = tmp_path / "r.jsonl"
+    res.write_text(json.dumps({"success": True, "chunk_meta": {"file": "a.py"},
+                               "parsed": {"findings": [{"snippet_line": 10,
+                                                        "category": "command_injection"}]}}) + "\n",
+                   encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "eval_union.py"),
+         "--dataset", str(ds), "--results", str(res), "--json"],
+        capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    data = json.loads(done.stdout)
+    assert (data["tp"], data["fp"], data["fn"]) == (1, 0, 0)
