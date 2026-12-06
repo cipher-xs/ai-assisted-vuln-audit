@@ -20,8 +20,9 @@ def test_job_store_survives_restart_and_marks_interrupted(tmp_path):
     store.create("j1", "web_run_1")
     assert store.get("j1")["status"] == "running"
 
-    # 模拟 webapp 重启：新实例必须把 running 标成 interrupted
+    # 模拟 webapp 重启：显式 recover() 必须把 running 标成 interrupted
     reopened = jobs.JobStore(db)
+    reopened.recover()
     row = reopened.get("j1")
     assert row["status"] == "interrupted"
     assert "重启" in (row["error"] or "")

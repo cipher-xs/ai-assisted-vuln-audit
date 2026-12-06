@@ -470,9 +470,12 @@ def test_mock_scan_end_to_end_and_single_flight():
     job_id = resp.json()["job_id"]
     run_dir = webapp.RUNS_DIR / resp.json()["run_name"]
 
-    conflict = client.post("/api/scans", json={
+    queued = client.post("/api/scans", json={
         "target": str(DEMO_TARGET), "provider": "mock", "prompt": "code_audit_v5"})
-    assert conflict.status_code == 409
+    assert queued.status_code == 202, queued.text
+    assert queued.json()["queued"] is True
+    queued_id = queued.json()["job_id"]
+    queued_dir = webapp.RUNS_DIR / queued.json()["run_name"]
 
     try:
         deadline = time.time() + 180
@@ -490,9 +493,19 @@ def test_mock_scan_end_to_end_and_single_flight():
                          "baseline_results.jsonl"):  # 基线默认随扫描产出
             assert (run_dir / artifact).exists(), artifact
         assert client.get(f"/api/scans/{job_id}").json()["percent"] == 100.0
+
+        second = {}
+        while time.time() < deadline:
+            second = client.get(f"/api/scans/{queued_id}").json()
+            if second["status"] not in ("running", "queued"):
+                break
+            time.sleep(1)
+        assert second["status"] == "ok", second
+        assert (queued_dir / "findings_summary.json").exists()
     finally:
         webapp._jobs.clear()
         shutil.rmtree(run_dir, ignore_errors=True)
+        shutil.rmtree(queued_dir, ignore_errors=True)
 
 
 def test_stop_scan_kills_process_tree():

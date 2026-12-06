@@ -51,13 +51,6 @@ class JobStore:
                 conn.execute("ALTER TABLE jobs ADD COLUMN payload TEXT")
             except sqlite3.OperationalError:
                 pass
-            # 上次进程退出时还在 running 的任务：没有进程可接管，明确标中断
-            conn.execute(
-                "UPDATE jobs SET status='interrupted', "
-                "error=COALESCE(error, 'webapp 重启，任务中断'), updated_at=? "
-                "WHERE status IN ('running', 'queued')",
-                (_now(),),
-            )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
@@ -94,6 +87,21 @@ class JobStore:
         cols = ", ".join(f"{k}=?" for k in fields)
         with self._lock, self._connect() as conn:
             conn.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), job_id))
+
+    def recover(self) -> int:
+        """进程启动时调用：把上次残留的 running/queued 标为 interrupted。
+
+        放在显式方法里而不是 __init__：任何临时 JobStore 实例（测试/工具）
+        都不应该把正在运行的队列任务改写成"中断"。
+        """
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET status='interrupted', "
+                "error=COALESCE(error, 'webapp 重启，任务中断'), updated_at=? "
+                "WHERE status IN ('running', 'queued')",
+                (_now(),),
+            )
+            return cur.rowcount
 
     def enqueue(self, job_id: str, run_name: str, payload: dict,
                 timeout_s: int | None = None) -> None:

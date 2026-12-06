@@ -143,8 +143,9 @@ _PATH_TRAVERSAL = re.compile(r"(\.\./|\.\.\\|^/|^\\|^[A-Za-z]:)")
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    # 进程启动时回收过期上传；不阻塞服务（目录数很少）
+    # 进程启动时回收过期上传、把残留任务标中断；不阻塞服务
     _cleanup_expired_uploads()
+    _STORE.recover()
     yield
 
 
@@ -176,7 +177,7 @@ async def add_security_headers(request: Request, call_next):
 
 
 _review_lock = threading.Lock()
-_scan_lock = threading.Lock()
+_scan_lock = threading.RLock()
 _jobs: dict[str, dict[str, Any]] = {}
 _AUDIT = _audit_mod.AuditLog(
     Path(os.environ.get("AUDIT_LOG_PATH", str(ROOT / "experiments" / "audit.log"))))
@@ -1611,10 +1612,63 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
             pass
 
 
+def _start_next_queued() -> None:
+    """出队最老 queued 任务；启动失败/已取消则回滚并继续。无后台线程。"""
+    with _scan_lock:
+        for job in list(_jobs.values()):
+            if (job.get("status") == "running" and job.get("proc") is not None
+                    and job["proc"].poll() is None):
+                return
+        while True:
+            row = _STORE.next_queued()
+            if row is None:
+                return
+            if row.get("cancel_requested"):
+                _STORE.cancel(row["id"])
+                continue
+            try:
+                payload = json.loads(row.get("payload") or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+            cmd = payload.get("cmd")
+            if not isinstance(cmd, list) or not cmd:
+                _STORE.finish(row["id"], "failed", error="队列任务缺少启动参数(payload.cmd)，已跳过")
+                continue
+            run_dir = RUNS_DIR / row["run_name"]
+            run_dir.mkdir(parents=True, exist_ok=True)
+            log_file = open(run_dir / "web_scan.log", "a", encoding="utf-8")
+            kwargs: dict[str, Any] = {"env": {**os.environ, **(payload.get("env") or {})}}
+            if os.name != "nt":
+                kwargs["start_new_session"] = True
+            try:
+                proc = subprocess.Popen(cmd, cwd=payload.get("cwd") or str(ROOT),
+                                        stdout=log_file, stderr=subprocess.STDOUT, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    log_file.close()
+                except OSError:
+                    pass
+                _STORE.finish(row["id"], "failed",
+                              error=f"队列任务启动失败：{exc.__class__.__name__}")
+                continue
+            job = {
+                "id": row["id"], "run_name": row["run_name"], "run_dir": run_dir,
+                "proc": proc, "log": log_file, "status": "running",
+                "started_at": datetime.now().isoformat(timespec="seconds"),
+                "error": None, "upload_id": payload.get("upload_id"),
+                "timeout_s": row.get("timeout_s") or _STORE.default_timeout_s,
+            }
+            _jobs[row["id"]] = job
+            _STORE.start_queued(row["id"], proc.pid)
+            _AUDIT.append("local", "scan.dequeue", row["run_name"])
+            return
+
+
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     run_dir: Path = job["run_dir"]
     proc: subprocess.Popen | None = job.get("proc")
     status = job["status"]
+    finished = False
     if proc is not None:
         returncode = proc.poll()
         if status == "running" and returncode is not None:
@@ -1622,6 +1676,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
             job["status"] = status
             _STORE.finish(job["id"], status, exit_code=returncode)
             job["upload_retained"] = bool(job.get("upload_id"))
+            finished = True
         if status == "running":
             timeout_s = job.get("timeout_s") or _STORE.default_timeout_s
             try:
@@ -1633,6 +1688,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
                 status = "timeout"
                 job["status"] = status
                 _STORE.expire(job["id"])
+                finished = True
     manifest = _read_json(run_dir / "run_manifest.json") or {}
     if manifest.get("status") and status != "running":
         status = manifest["status"]
@@ -1652,6 +1708,8 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         stage = "failed"
     else:
         stage = "slice"
+    if finished:
+        _start_next_queued()
     return {
         "job_id": job["id"],
         "run_name": job["run_name"],
@@ -1741,9 +1799,9 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"prompt 不存在：{body.prompt}")
 
     with _scan_lock:
-        for job in _jobs.values():
-            if job["status"] == "running" and job["proc"].poll() is None:
-                raise HTTPException(status_code=409, detail="已有扫描进行中，请先停止或等待完成")
+        busy = any(
+            job.get("status") == "running" and job.get("proc") is not None
+            and job["proc"].poll() is None for job in list(_jobs.values()))
 
         # 如果用了上传目录，校验其在 .uploaded/ 下且确实存在
         upload_id = body.upload_id
@@ -1783,6 +1841,17 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
         if body.max_total_bytes:
             cmd += ["--max-total-bytes", str(body.max_total_bytes)]
 
+        job_id = uuid.uuid4().hex[:12]
+        timeout_s = _STORE.default_timeout_s
+        if busy:
+            payload = {"cmd": cmd, "cwd": str(ROOT), "upload_id": upload_id,
+                       "timeout_s": timeout_s,
+                       "env": {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}}
+            _STORE.enqueue(job_id, run_dir.name, payload, timeout_s)
+            _AUDIT.append("local", "scan.enqueue", run_dir.name,
+                          provider=body.provider, target_path=str(target.resolve()))
+            return {"job_id": job_id, "run_name": run_dir.name, "queued": True}
+
         log_file = open(run_dir / "web_scan.log", "w", encoding="utf-8")
         popen_kwargs: dict[str, Any] = {
             # 子进程固定 UTF-8：中文 Windows 下 run_all/benchmark 的 emoji 输出
@@ -1797,7 +1866,7 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
             **popen_kwargs,
         )
         job = {
-            "id": uuid.uuid4().hex[:12],
+            "id": job_id,
             "run_name": run_dir.name,
             "run_dir": run_dir,
             "proc": proc,
@@ -1806,13 +1875,14 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
             "started_at": datetime.now().isoformat(timespec="seconds"),
             "error": None,
             "upload_id": upload_id,
+            "timeout_s": timeout_s,
         }
         _jobs[job["id"]] = job
         _STORE.create(job["id"], run_dir.name)
         _STORE.update(job["id"], pid=proc.pid)
     _AUDIT.append("local", "scan.start", run_dir.name,
                   provider=body.provider, target_path=str(target.resolve()))
-    return {"job_id": job["id"], "run_name": job["run_name"]}
+    return {"job_id": job["id"], "run_name": job["run_name"], "queued": False}
 
 
 @app.post("/api/scans/{job_id}/stop", status_code=202)
