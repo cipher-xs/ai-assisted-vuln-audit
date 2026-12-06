@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_baseline_metrics_do_not_regress(tmp_path):
-    """demo 集上：规则基线 F1 不得低于 90.0，且不得低于 mock provider。"""
+    """demo 集上：规则基线 F1 不得低于 0.90（即 90%），且不得低于 mock provider。"""
     out = tmp_path / "gate"
     done = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "run_all.py"),
@@ -23,5 +23,5 @@ def test_baseline_metrics_do_not_regress(tmp_path):
     assert model_path.exists() and base_path.exists(), "缺少 benchmark 产物"
     model = json.loads(model_path.read_text(encoding="utf-8"))
     baseline = json.loads(base_path.read_text(encoding="utf-8"))
-    assert baseline["f1"] >= 90.0, f"规则基线 F1 退化：{baseline['f1']}"
+    assert baseline["f1"] >= 0.90, f"规则基线 F1 退化：{baseline['f1']:.3f}"
     assert baseline["f1"] >= model["f1"], "规则基线不应低于 mock provider"
