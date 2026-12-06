@@ -978,3 +978,47 @@ def test_finding_view_prefers_absolute_snippet_line():
          "snippet_line": 163, "line_hint": 63},
         {}, None)
     assert view["line"] == 163, view
+
+def test_queued_scan_cancel_is_not_started(tmp_path, monkeypatch):
+    """取消 queued 任务：直接 cancelled；出队时跳过，不得启动、不得写日志。"""
+    import jobs
+    monkeypatch.setattr(webapp, "_STORE", jobs.JobStore(tmp_path / "jobs.db"))
+    webapp._jobs.clear()
+    blocker_dir = webapp.RUNS_DIR / "web_test_queue_blocker"
+    blocker_dir.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    webapp._jobs["blocker"] = {
+        "id": "blocker", "run_name": blocker_dir.name, "run_dir": blocker_dir,
+        "proc": proc, "log": None, "status": "running",
+        "started_at": "2026-12-01T00:00:00", "error": None,
+    }
+    queued_run = None
+    try:
+        enq = client.post("/api/scans", json={
+            "target": str(DEMO_TARGET), "provider": "mock",
+            "prompt": "code_audit_v5", "skip_benchmark": True,
+        })
+        assert enq.status_code == 202, enq.text
+        assert enq.json()["queued"] is True
+        qid = enq.json()["job_id"]
+        queued_run = webapp.RUNS_DIR / enq.json()["run_name"]
+
+        stopped = client.post(f"/api/scans/{qid}/stop")
+        assert stopped.status_code == 202
+        assert client.get(f"/api/scans/{qid}").json()["status"] == "cancelled"
+
+        # 结束阻塞任务 → 触发一次出队；已取消的 queued 任务必须被跳过
+        proc.kill()
+        proc.wait(timeout=10)
+        assert client.get("/api/scans/blocker").status_code == 200
+        assert qid not in webapp._jobs
+        assert client.get(f"/api/scans/{qid}").json()["status"] == "cancelled"
+        assert not (queued_run / "web_scan.log").exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        webapp._jobs.clear()
+        shutil.rmtree(blocker_dir, ignore_errors=True)
+        if queued_run is not None:
+            shutil.rmtree(queued_run, ignore_errors=True)

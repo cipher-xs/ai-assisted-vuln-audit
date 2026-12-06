@@ -36,7 +36,7 @@ const REASON_TEXT = {
   tool_misreport: '工具误报', other: '其它',
 };
 const GROUP_TEXT = { unique: '待核验', quarantined: '已隔离（snippet 未定位）', example_copy: '照抄示例' };
-const STAGE_TEXT = { slice: '切片中', audit: '模型审计中', export: '导出报告中', done: '已完成', failed: '已失败' };
+const STAGE_TEXT = { slice: '切片中', audit: '模型审计中', export: '导出报告中', done: '已完成', failed: '已失败', queued: '排队中' };
 const PROVIDER_LABEL = {
   mock: 'mock · 秒级演示',
   ollama: 'ollama · 本地模型',
