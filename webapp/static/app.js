@@ -299,6 +299,44 @@ async function selectRun(name) {
   }
 }
 
+/* ---------- UI-1：首屏对比条（模型 vs 规则） ---------- */
+function renderCompareStrip(detail) {
+  const box = $('compare-strip');
+  if (!box) return;
+  const s = detail.sources || {};
+  const model = s.model ?? 0;
+  const rules = s.baseline;
+  if (rules == null) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const cell = (label, value, tone) => h('div', { class: 'compare-cell' },
+    h('div', { class: 'compare-label' }, label),
+    h('div', { class: 'compare-value' + (tone ? ' ' + tone : '') }, String(value)),
+  );
+  let verdict;
+  if (rules > model) {
+    verdict = '结论：两条通道不一致——规则命中更多，建议优先核验「规则」视图；模型未命中不代表安全。';
+  } else if (model > rules) {
+    verdict = '结论：模型标记多于规则命中，但多数未通过源码校验。请以「精确匹配」与人工复核为准。';
+  } else if (model === 0 && rules === 0) {
+    verdict = '结论：两条通道都没有命中。注意：未送模型的切片不等于安全，请查看「覆盖与跳过」。';
+  } else {
+    verdict = '结论：两条通道均有命中，建议交叉核验后给出复核结论。';
+  }
+  box.replaceChildren(
+    cell('模型发现', model, model ? '' : 'muted'),
+    h('div', { class: 'compare-arrow' }, '⇄'),
+    cell('规则发现', rules, rules ? 'accent' : 'muted'),
+    h('div', { class: 'compare-verdict' }, verdict,
+      h('button', {
+        type: 'button', class: 'btn ghost', style: 'margin-left:8px',
+        onclick: () => { state.source = 'baseline'; renderSourceSwitch(state.current); loadFindings(true); },
+      }, '切到规则视图')),
+  );
+}
+
 /* ---------- 结果来源切换：模型 / 确定性规则 ---------- */
 function renderSourceSwitch(detail) {
   const box = $('source-switch');
@@ -370,6 +408,7 @@ function renderRunHeader(detail) {
     rows.push(h('div', { style: 'color:#9ca3af' },
       `模型调用 ${calls} 次 · 缓存命中 ${hits} 次 · ${tokenText} · 预筛跳过 ${metrics.prescreened ?? 0}`));
   }
+  renderCompareStrip(detail);
   const retention = detail.source_retention;
   const ttlText = retention
     ? (Number.isInteger(Number(retention.ttl_hours)) ? String(Number(retention.ttl_hours))
@@ -631,6 +670,23 @@ async function loadFindings(showSkeleton = false) {
   } catch (e) {
     state.findings = [];
     renderFindingsError(e.message);
+  }
+}
+
+async function loadExperiments() {
+  const box = $('experiments-body');
+  if (!box) return;
+  try {
+    const data = await api('/api/experiments');
+    box.replaceChildren(...(data.cards || []).map((c) => h('div', { class: 'stat-card' },
+      h('div', { class: 'stat-label' }, c.title),
+      h('div', { class: 'stat-value', style: 'font-size:18px' }, c.conclusion),
+      h('div', { class: 'muted', style: 'font-size:12px;margin-top:6px' },
+        `${c.sample} · 复跑：${c.rerun}`),
+    )));
+    box.setAttribute('aria-busy', 'false');
+  } catch (e) {
+    box.replaceChildren(h('div', { class: 'muted' }, `实验数据加载失败：${e.message}`));
   }
 }
 
@@ -1033,9 +1089,22 @@ async function saveReview(item, status, noteText, reasonTag, reviewer) {
     } : null);
     await refreshAfterReview(item.id);
   } catch (e) {
-    toast(`保存失败：${e.message}`);
     box.classList.remove('detail-saving');
     if (btn) { btn.disabled = false; btn.textContent = '保存处置'; }
+    if (String(e.message).includes('已被他人更新')) {
+      const banner = h('div', { class: 'conflict-banner', role: 'alert' },
+        h('b', {}, '复核记录已被更新：'),
+        '你编辑期间有人修改了这条复核。你的输入仍保留，请刷新后重试。',
+        h('button', {
+          type: 'button', class: 'btn ghost', style: 'margin-left:8px',
+          onclick: () => refreshAfterReview(item.id),
+        }, '加载最新记录'));
+      box.querySelector('.conflict-banner')?.remove();
+      box.prepend(banner);
+      toast('复核记录已被他人更新（revision 冲突）');
+    } else {
+      toast(`保存失败：${e.message}`);
+    }
   }
 }
 
@@ -1339,6 +1408,7 @@ function advanceToPending(afterId) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  document.getElementById('tabbtn-experiments')?.addEventListener('click', loadExperiments);
   // 长驻标签页：服务端前端构建变化时提示刷新，避免继续用旧逻辑看新数据
   try {
     const v = await api('/api/ui-version');

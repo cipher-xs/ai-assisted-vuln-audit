@@ -864,3 +864,19 @@ dialog label.checkbox input { width: auto; margin: 0; }
   .status-seg { grid-template-columns: repeat(2, 1fr); }
   .review-fields { grid-template-columns: 1fr; }
 }
+
+/* UI-1 首屏对比条 */
+.compare-strip { display:flex; align-items:center; gap:16px; flex-wrap:wrap;
+  background:#111827; border:1px solid #1f2937; border-radius:10px;
+  padding:12px 16px; margin:8px 0 12px; }
+.compare-cell { min-width:96px; }
+.compare-label { font-size:12px; color:#9ca3af; }
+.compare-value { font-size:28px; font-weight:700; line-height:1.1; }
+.compare-value.accent { color:#fbbf24; }
+.compare-value.muted { color:#6b7280; }
+.compare-arrow { color:#6b7280; font-size:20px; }
+.compare-verdict { flex:1 1 320px; color:#d1d5db; font-size:13px; line-height:1.5; }
+
+/* UI-2 revision 冲突 */
+.conflict-banner { background:#3b2f12; border:1px solid #a16207; color:#fde68a;
+  border-radius:8px; padding:10px 12px; margin-bottom:10px; font-size:13px; }

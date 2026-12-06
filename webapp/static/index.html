@@ -96,6 +96,7 @@
               <h2 id="run-name"></h2>
               <span id="run-status" class="state-pill"></span>
             </div>
+            <div id="compare-strip" class="compare-strip" aria-live="polite"></div>
             <div id="run-meta" class="run-meta"></div>
             <div id="run-chips" class="chips"></div>
           </div>
@@ -132,6 +133,8 @@
                   aria-selected="false" data-tab="stats">复核统计</button>
           <button class="tab" role="tab" id="tabbtn-report" aria-controls="tab-report"
                   aria-selected="false" data-tab="report">原始报告</button>
+          <button class="tab" role="tab" id="tabbtn-experiments" aria-controls="tab-experiments"
+                  aria-selected="false" data-tab="experiments">实验结论</button>
         </nav>
 
         <div id="tab-findings" class="tab-pane" role="tabpanel" aria-labelledby="tabbtn-findings">
@@ -225,6 +228,10 @@
 
         <div id="tab-stats" class="tab-pane hidden" role="tabpanel" aria-labelledby="tabbtn-stats">
           <div id="review-stats" class="review-stats"></div>
+        </div>
+
+        <div id="tab-experiments" class="tab-pane hidden" role="tabpanel" aria-labelledby="tabbtn-experiments">
+          <div id="experiments-body" class="stats-grid" aria-busy="true"></div>
         </div>
 
         <div id="tab-report" class="tab-pane hidden" role="tabpanel" aria-labelledby="tabbtn-report">

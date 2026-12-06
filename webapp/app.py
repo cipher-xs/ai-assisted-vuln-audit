@@ -1833,6 +1833,28 @@ def stop_scan(job_id: str) -> dict[str, Any]:
     return {"job_id": job_id, "status": "stopped", "run_name": job["run_name"]}
 
 
+_EXPERIMENTS = [
+    {"title": "demo：规则 vs mock", "conclusion": "规则 F1 91.7 vs mock 71.4",
+     "sample": "单行模式型真值", "rerun": "py -3.11 scripts/run_all.py --provider mock --with-baseline"},
+    {"title": "letta 真实代码", "conclusion": "规则 TP 11 / FP 0；可达性只覆盖 2/11",
+     "sample": "39 条真值", "rerun": "py -3.11 docs/studies/letta-holdout/evaluate.py"},
+    {"title": "CVE-2025-6101", "conclusion": "补 eval( 规则后 2/2；7B/13B 均 0/2",
+     "sample": "真实 CVE 代码", "rerun": "py -3.11 scripts/run_baseline.py --slices docs/studies/cve-2025-6101/slices.jsonl"},
+    {"title": "研判通道（已关闭）", "conclusion": "13B AUC 0.5；良性 no 0/15",
+     "sample": "21 条标注 lead", "rerun": "py -3.11 docs/studies/triage-decision/evaluate.py"},
+    {"title": "path/ssrf", "conclusion": "规则 Precision 11.4%（线索级）",
+     "sample": "35 条人工标注", "rerun": "py -3.11 docs/studies/letta-holdout/evaluate.py --restrict-to-truth-sites"},
+    {"title": "Go/Java 可达性", "conclusion": "50 条真值：37/37、13/13、0 误报",
+     "sample": "chi + spring-petclinic", "rerun": "py -3.11 docs/studies/go-java-holdout/evaluate.py"},
+]
+
+
+@app.get("/api/experiments")
+def experiments() -> dict[str, Any]:
+    """只读的实验结论卡片；数字必须能在 docs/studies 复跑。"""
+    return {"cards": _EXPERIMENTS}
+
+
 @app.get("/api/audit")
 def read_audit(limit: int = Query(default=100, ge=1, le=1000),
                target: str | None = None) -> dict[str, Any]:
