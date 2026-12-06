@@ -96,3 +96,15 @@ def test_union_cli_runs_offline(tmp_path):
     assert done.returncode == 0, done.stderr
     data = json.loads(done.stdout)
     assert (data["tp"], data["fp"], data["fn"]) == (1, 0, 0)
+
+def test_matrix_has_review_burden_and_tokens_columns():
+    """老周评审要求：复核负担与成本必须进矩阵，未接入显式 n/a。"""
+    rows = eval_matrix.build_rows()
+    by_key = {(r["dataset"], r["config"]): r for r in rows}
+    ps = by_key[("path-ssrf-v1", "rules")]
+    assert ps["Leads"] == "35"
+    assert ps["Leads/真值"] == "8.75"      # 35 条线索 / 4 条真值
+    lt = by_key[("letta-v1", "rules")]
+    assert lt["Leads/真值"] == "1.00"      # 11 条线索 / 11 条真值
+    assert ps["Tokens"] == "n/a"           # 尚未接入 token 成本
+    assert "Leads/真值" in eval_matrix.to_markdown(rows)
