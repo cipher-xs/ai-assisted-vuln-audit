@@ -1,6 +1,7 @@
 """P0：消融矩阵门禁——数字必须有来源，未测必须显示 n/a。"""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -10,6 +11,7 @@ for extra in (ROOT, ROOT / "scripts"):
         sys.path.insert(0, str(extra))
 
 import eval_matrix  # noqa: E402
+import eval_union  # noqa: E402
 
 
 def test_matrix_rows_have_sources_and_known_values():
@@ -34,3 +36,37 @@ def test_matrix_markdown_contains_footnote():
     md = eval_matrix.to_markdown(eval_matrix.build_rows())
     assert "n/a = 未测" in md
     assert "线索级" in md
+
+
+def test_union_merge_counts_on_synthetic(tmp_path):
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    rows = [
+        {"id": "T1", "source": {"repo": "r", "path": "sub/a.py", "line": 10, "license": "MIT"},
+         "sample": {"language": "python", "category": "command_injection"},
+         "truth": {"label": "vuln", "exploitability": "unknown", "difficulty": "L2"},
+         "annotation": {"annotators": ["a"], "agreement": "resolved", "confidence": "high"},
+         "split": "holdout"},
+        {"id": "T2", "source": {"repo": "r", "path": "sub/b.py", "line": 20, "license": "MIT"},
+         "sample": {"language": "python", "category": "sql_injection"},
+         "truth": {"label": "vuln", "exploitability": "unknown", "difficulty": "L2"},
+         "annotation": {"annotators": ["a"], "agreement": "resolved", "confidence": "high"},
+         "split": "holdout"},
+    ]
+    (ds / "samples.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+    def result(file, line, cat):
+        return json.dumps({"success": True, "chunk_meta": {"file": file},
+                           "parsed": {"findings": [{"snippet_line": line, "category": cat}]}})
+
+    rules = tmp_path / "rules.jsonl"
+    rules.write_text(result("a.py", 10, "command_injection") + "\n" + result("x.py", 1, "xss") + "\n",
+                     encoding="utf-8")
+    llm = tmp_path / "llm.jsonl"
+    llm.write_text(result("b.py", 20, "sql_injection") + "\n", encoding="utf-8")
+
+    only_rules = eval_union.evaluate(ds, [rules])
+    assert (only_rules["tp"], only_rules["fp"], only_rules["fn"]) == (1, 1, 1)
+    merged = eval_union.evaluate(ds, [rules, llm])
+    assert (merged["tp"], merged["fp"], merged["fn"]) == (2, 1, 0)
