@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "name": "path-ssrf-v1",
+  "license": "Apache-2.0（letta 0.4.1）",
+  "created_at": "2026-12-06",
+  "source_file": "docs/studies/letta-holdout/ground_truth_exploitability2.json",
+  "samples_sha256": "b7b97b3701717e1af86f928b031ff700f3249d3bc74c774280719f49a60aa506",
+  "count": 35,
+  "splits": {
+    "holdout": 35
+  },
+  "known_limits": "由既有真值机械转换；标注人字段为 legacy-truth，非双人独立标注。"
+}
