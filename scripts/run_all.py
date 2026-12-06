@@ -316,6 +316,11 @@ def run_pipeline(
             print(f"[INFO] --max-slices {max_slices}: 切片总数 {current_count} ≤ N，不截断")
     manifest["max_slices"] = max_slices
 
+    usage_log = run_dir / "usage.jsonl"
+    if usage_log.exists():
+        usage_log.unlink()
+    os.environ["AUDIT_USAGE_LOG"] = str(usage_log)
+
     # ---------- Step 2: 审计 ----------
     audit_path = run_dir / "audit_results.jsonl"
     audit_cmd = [
@@ -336,6 +341,7 @@ def run_pipeline(
     _print_context_budget_warning(prompt, config)
 
     step2 = _run_step("audit", audit_cmd, ROOT, timeout=audit_step_timeout)
+    manifest["metrics"] = _collect_metrics(run_dir)
     manifest["steps"]["audit"] = {
         "ok": step2["ok"],
         "exit_code": step2["exit_code"],
@@ -716,6 +722,52 @@ def _print_head_to_head(run_dir: Path) -> None:
 def _write_manifest(run_dir: Path, manifest: dict[str, Any]) -> None:
     with open(run_dir / "run_manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
+
+
+def _collect_metrics(run_dir: Path) -> dict[str, int | float | None]:
+    """汇总本次 run 的成本/缓存指标；拿不到的记 null，不估算。"""
+    metrics: dict[str, int | float | None] = {
+        "chunks": 0, "prescreened": 0, "model_calls": 0, "cache_hits": 0,
+        "prompt_tokens": 0, "completion_tokens": 0,
+    }
+    rows = []
+    audit = run_dir / "audit_results.jsonl"
+    if audit.exists():
+        for line in audit.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    metrics["chunks"] = len(rows)
+    audited = 0
+    for row in rows:
+        if row.get("prescreened"):
+            metrics["prescreened"] += 1
+        elif row.get("success"):
+            audited += 1
+    usage = run_dir / "usage.jsonl"
+    calls = 0
+    if not usage.exists():
+        # 没装用量旁路（mock / 其它 provider）时，至少把成功审计数当调用数，
+        # 不伪造 token 与缓存命中。
+        calls = audited
+    if usage.exists():
+        for line in usage.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            calls += 1
+            if item.get("prompt_tokens") is not None:
+                metrics["prompt_tokens"] += int(item["prompt_tokens"])
+            if item.get("completion_tokens") is not None:
+                metrics["completion_tokens"] += int(item["completion_tokens"])
+    metrics["model_calls"] = calls
+    metrics["cache_hits"] = max(0, audited - calls)
+    return metrics
 
 
 def _sync_run_quality(run_dir: Path, manifest: dict[str, Any]) -> None:

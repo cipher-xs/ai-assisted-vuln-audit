@@ -65,3 +65,4 @@ downloads/
 
 # ========== 记忆/检索插件的本地索引（不属于项目） ==========
 .memsearch/
+experiments/jobs.db

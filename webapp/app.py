@@ -36,6 +36,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import jobs as _jobs_store
+
 ROOT = Path(__file__).resolve().parent.parent
 RUNS_DIR = ROOT / "experiments" / "runs"
 UPLOADS_DIR = ROOT / ".uploaded"
@@ -175,6 +177,8 @@ async def add_security_headers(request: Request, call_next):
 _review_lock = threading.Lock()
 _scan_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
+_STORE = _jobs_store.JobStore(
+    Path(os.environ.get("AUDIT_JOBS_DB", str(ROOT / "experiments" / "jobs.db"))))
 _logger = logging.getLogger("webapp")
 # 评测口径固定提示：内置真值样本量小，只适合看相对趋势
 _BENCHMARK_NOTE = ("内置真值 45 条（35 条漏洞正例 + 10 条 silent 安全负例，"
@@ -1054,6 +1058,7 @@ def run_detail(name: str) -> dict[str, Any]:
         "status": detail_status,
         "error": detail_error,
         "sources": _source_counts(run_dir, summary),
+        "metrics": manifest.get("metrics"),
         "source_retention": _source_retention(manifest),
         "benchmark": _read_benchmark(run_dir),
     }
@@ -1569,20 +1574,62 @@ def _cleanup_expired_uploads(ttl_hours: float | None = None) -> list[str]:
     return removed
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                       capture_output=True, text=True)
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            proc.kill()
+        else:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     run_dir: Path = job["run_dir"]
-    proc: subprocess.Popen = job["proc"]
+    proc: subprocess.Popen | None = job.get("proc")
     status = job["status"]
-    returncode = proc.poll()
-    if status == "running" and returncode is not None:
-        status = "ok" if returncode == 0 else "failed"
-        job["status"] = status
-        # 扫描结束后**不立即删除**上传目录：保留 UPLOAD_TTL_HOURS 供源码定位/复核，
-        # 过期由 _cleanup_expired_uploads() 统一清理。
-        job["upload_retained"] = bool(job.get("upload_id"))
+    if proc is not None:
+        returncode = proc.poll()
+        if status == "running" and returncode is not None:
+            status = "ok" if returncode == 0 else "failed"
+            job["status"] = status
+            _STORE.finish(job["id"], status, exit_code=returncode)
+            job["upload_retained"] = bool(job.get("upload_id"))
+        if status == "running":
+            timeout_s = job.get("timeout_s") or _STORE.default_timeout_s
+            try:
+                started = datetime.fromisoformat(job["started_at"])
+            except (TypeError, ValueError):
+                started = None
+            if started and (datetime.now() - started).total_seconds() > timeout_s:
+                _kill_process_tree(proc)
+                status = "timeout"
+                job["status"] = status
+                _STORE.expire(job["id"])
     manifest = _read_json(run_dir / "run_manifest.json") or {}
     if manifest.get("status") and status != "running":
         status = manifest["status"]
+    if manifest.get("error") and status != "running":
+        job["error"] = manifest["error"]
+        if job.get("proc") is not None and job["status"] in ("failed", "timeout"):
+            _STORE.update(job["id"], error=manifest["error"])
 
     total = _count_lines(run_dir / "slices.jsonl")
     done, success, failed = _count_jsonl(run_dir / "audit_results.jsonl")
@@ -1610,18 +1657,55 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _stored_view(row: dict[str, Any]) -> dict[str, Any]:
+    """webapp 重启后从 SQLite 还原任务视图（没有进程句柄）。"""
+    run_dir = RUNS_DIR / row["run_name"]
+    manifest = _read_json(run_dir / "run_manifest.json") or {}
+    status = manifest.get("status") or row["status"]
+    total = _count_lines(run_dir / "slices.jsonl")
+    done, success, failed = _count_jsonl(run_dir / "audit_results.jsonl")
+    if (run_dir / "findings_summary.json").exists():
+        stage = "done" if status != "running" else "export"
+    elif (run_dir / "audit_results.jsonl").exists():
+        stage = "audit"
+    elif status in ("failed", "stopped", "partial", "cancelled", "timeout", "interrupted"):
+        stage = "failed"
+    else:
+        stage = "slice"
+    return {
+        "job_id": row["id"],
+        "run_name": row["run_name"],
+        "status": status,
+        "stage": stage,
+        "total": total,
+        "done": done,
+        "success": success,
+        "failed": failed,
+        "percent": round(done / total * 100, 1) if total else 0,
+        "started_at": row.get("created_at"),
+        "error": row.get("error") or manifest.get("error"),
+        "restored": True,
+    }
+
+
 @app.get("/api/scans")
 def list_scans() -> dict[str, Any]:
     with _scan_lock:
-        return {"jobs": [_job_view(j) for j in _jobs.values()]}
+        live = [_job_view(j) for j in _jobs.values()]
+    seen = {item["job_id"] for item in live}
+    stored = [_stored_view(r) for r in _STORE.list() if r["id"] not in seen]
+    return {"jobs": live + stored}
 
 
 @app.get("/api/scans/{job_id}")
 def scan_status(job_id: str) -> dict[str, Any]:
     job = _jobs.get(job_id)
-    if not job:
+    if job:
+        return _job_view(job)
+    row = _STORE.get(job_id)
+    if not row:
         raise HTTPException(status_code=404, detail="任务不存在")
-    return _job_view(job)
+    return _stored_view(row)
 
 
 @app.post("/api/scans", status_code=202)
@@ -1710,41 +1794,25 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
             "upload_id": upload_id,
         }
         _jobs[job["id"]] = job
+        _STORE.create(job["id"], run_dir.name)
+        _STORE.update(job["id"], pid=proc.pid)
     return {"job_id": job["id"], "run_name": job["run_name"]}
 
 
 @app.post("/api/scans/{job_id}/stop", status_code=202)
 def stop_scan(job_id: str) -> dict[str, Any]:
     job = _jobs.get(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="任务不存在")
-    proc: subprocess.Popen = job["proc"]
-    if proc.poll() is None:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                capture_output=True, text=True,
-            )
-        else:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            if os.name == "nt":
-                proc.kill()
-            else:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    proc.kill()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
+    if job is None:
+        row = _STORE.get(job_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        if not _STORE.request_cancel(job_id):
+            return {"job_id": job_id, "status": row["status"], "run_name": row["run_name"]}
+        _STORE.cancel(job_id)
+        return {"job_id": job_id, "status": "cancelled", "run_name": row["run_name"]}
+    _kill_process_tree(job["proc"])
     job["status"] = "stopped"
+    _STORE.cancel(job_id)
     return {"job_id": job_id, "status": "stopped", "run_name": job["run_name"]}
 
 

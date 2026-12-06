@@ -824,6 +824,43 @@ def build_report_md(summary: dict) -> str:
     lines.append("| 1 |            |      |          |        |      |")
     lines.append("")
 
+    # ---------- 6. 复核结论摘要 ----------
+    review = rq.get("review") or {}
+    lines.append("## 6. 复核结论摘要")
+    lines.append("")
+    lines.append(
+        f"- 待核验：{review.get('unique_pending', review.get('pending', 0))}；"
+        f"已确认：{review.get('confirmed', 0)}；误报：{review.get('false_positive', 0)}；"
+        f"重复：{review.get('duplicate', 0)}；需补充：{review.get('need_context', 0)}")
+    coverage = review.get("coverage")
+    lines.append(f"- 复核覆盖率：{coverage:.1%}" if isinstance(coverage, (int, float)) else "- 复核覆盖率：—")
+    lines.append("")
+
+    # ---------- 7. 证据引用 ----------
+    lines.append("## 7. 证据引用")
+    lines.append("")
+    items = []
+    for arr in (summary.get("findings_by_category") or {}).values():
+        items.extend(arr or [])
+    items.extend(summary.get("quarantined_findings") or [])
+    items.extend(summary.get("example_copy_findings") or [])
+    for item in items[:200]:
+        meta = item.get("_chunk_meta") or {}
+        file = item.get("file") or meta.get("file") or ""
+        line_no = item.get("snippet_line") or item.get("line_hint") or ""
+        lines.append(
+            f"- `{item.get('id', '?')}` `{file}:{line_no}` · {item.get('category', '?')}"
+            f"（{_status_of(item.get('review'))}）")
+    lines.append("")
+
+    # ---------- 8. 局限声明 ----------
+    lines.append("## 8. 局限声明")
+    lines.append("")
+    lines.append(f"- 预筛跳过 {s.get('prescreened_chunks', 0)} 个切片，未送模型；这些位置不等于安全。")
+    if s.get("successful_chunks") == 0:
+        lines.append("- ⚠ 本次没有任何切片成功送审，本报告不构成任何安全结论。")
+    lines.append("- AI 输出仅为待核验线索，不具备漏洞确认权；确认结论以人工复核为准。")
+    lines.append(f"- 证据版本：`{ev}`")
     return "\n".join(lines)
 
 

@@ -360,6 +360,16 @@ function renderRunHeader(detail) {
         ? `⚠ ${text}——规则命中更多，请切到「规则」视图并人工核验（模型视图不代表无漏洞）`
         : text));
   }
+  const metrics = detail.metrics;
+  if (metrics) {
+    const calls = metrics.model_calls ?? 0;
+    const hits = metrics.cache_hits ?? 0;
+    const pt = metrics.prompt_tokens;
+    const ct = metrics.completion_tokens;
+    const tokenText = (pt == null && ct == null) ? 'tokens —' : `tokens ${pt ?? '—'}+${ct ?? '—'}`;
+    rows.push(h('div', { style: 'color:#9ca3af' },
+      `模型调用 ${calls} 次 · 缓存命中 ${hits} 次 · ${tokenText} · 预筛跳过 ${metrics.prescreened ?? 0}`));
+  }
   const retention = detail.source_retention;
   const ttlText = retention
     ? (Number.isInteger(Number(retention.ttl_hours)) ? String(Number(retention.ttl_hours))

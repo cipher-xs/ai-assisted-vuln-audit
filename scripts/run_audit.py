@@ -189,6 +189,18 @@ class OllamaProvider(BaseProvider):
             used = data.get("prompt_eval_count") or 0
             if used > self.max_prompt_tokens:
                 self.max_prompt_tokens = used
+        # 用量旁路：run_all 设置 AUDIT_USAGE_LOG 时记录每次真实调用（缓存命中不写）
+        usage_log = os.environ.get("AUDIT_USAGE_LOG")
+        if usage_log:
+            try:
+                with self._stats_lock, open(usage_log, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({
+                        "model": getattr(self, "model", ""),
+                        "prompt_tokens": used or None,
+                        "completion_tokens": data.get("eval_count"),
+                    }, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
         return data.get("message", {}).get("content", "")
 
     def chat(self, system_prompt: str, user_message: str, source_chunk: str | None = None) -> str:

@@ -1,0 +1,60 @@
+"""P0-1/P0-3：任务持久化与 run 指标。"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+for extra in (ROOT, ROOT / "scripts", ROOT / "webapp"):
+    if str(extra) not in sys.path:
+        sys.path.insert(0, str(extra))
+
+import jobs  # noqa: E402
+import run_all  # noqa: E402
+
+
+def test_job_store_survives_restart_and_marks_interrupted(tmp_path):
+    db = tmp_path / "jobs.db"
+    store = jobs.JobStore(db)
+    store.create("j1", "web_run_1")
+    assert store.get("j1")["status"] == "running"
+
+    # 模拟 webapp 重启：新实例必须把 running 标成 interrupted
+    reopened = jobs.JobStore(db)
+    row = reopened.get("j1")
+    assert row["status"] == "interrupted"
+    assert "重启" in (row["error"] or "")
+
+
+def test_job_store_cancel_is_idempotent(tmp_path):
+    store = jobs.JobStore(tmp_path / "jobs.db")
+    store.create("j1", "run")
+    assert store.request_cancel("j1") is True
+    store.cancel("j1")
+    # 已终态：再次取消不生效
+    assert store.request_cancel("j1") is False
+    assert store.get("j1")["status"] == "cancelled"
+
+
+def test_collect_metrics_counts_calls_cache_and_tokens(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    rows = [
+        {"prescreened": True, "success": True},
+        {"success": True, "cache_key": "a"},
+        {"success": True, "cache_key": "b"},
+        {"success": False},
+    ]
+    (run_dir / "audit_results.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    (run_dir / "usage.jsonl").write_text(
+        json.dumps({"prompt_tokens": 100, "completion_tokens": 20}) + "\n", encoding="utf-8")
+
+    metrics = run_all._collect_metrics(run_dir)
+    assert metrics["chunks"] == 4
+    assert metrics["prescreened"] == 1
+    assert metrics["model_calls"] == 1
+    assert metrics["cache_hits"] == 1          # 2 个成功非预筛 - 1 次真实调用
+    assert metrics["prompt_tokens"] == 100
+    assert metrics["completion_tokens"] == 20

@@ -147,6 +147,13 @@ def test_mock_pipeline_end_to_end(tmp_path):
     # 基线默认随扫描产出，供 Webapp「模型/规则」双视图
     assert (run_dir / "baseline_results.jsonl").exists()
     assert manifest["steps"]["baseline"]["ok"] is True
+    # P0-3：指标写进 manifest（拿不到的记 null/0，不估算）
+    assert manifest["metrics"]["chunks"] >= 1
+    assert manifest["metrics"]["model_calls"] >= 1
+    # P0-6：报告必须含三节
+    report = (run_dir / "findings_report.md").read_text(encoding="utf-8")
+    for heading in ("## 6. 复核结论摘要", "## 7. 证据引用", "## 8. 局限声明"):
+        assert heading in report, heading
 
 
 def test_run_all_no_baseline_skips_baseline(tmp_path):
