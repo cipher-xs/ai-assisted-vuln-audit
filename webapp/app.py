@@ -948,6 +948,7 @@ async def upload_files(files: list[UploadFile] = File(...)) -> dict[str, Any]:
         total += len(data)
 
     _cleanup_expired_uploads()
+    _AUDIT.append("local", "upload.create", run_name, files=len(written), bytes=total)
 
     return {
         "upload_id": run_name,
@@ -967,6 +968,7 @@ def cleanup_upload(upload_id: str) -> dict[str, Any]:
     if path.parent != UPLOADS_DIR.resolve() or not path.is_dir():
         raise HTTPException(status_code=404, detail="上传目录不存在")
     shutil.rmtree(path, ignore_errors=True)
+    _AUDIT.append("local", "upload.delete", upload_id)
     return {"upload_id": upload_id, "cleaned": True}
 
 
@@ -1302,6 +1304,8 @@ def put_review(name: str, finding_id: str, body: ReviewBody) -> dict[str, Any]:
                 raise HTTPException(
                     status_code=503,
                     detail="复核文件写入失败：run 目录不可写，请检查权限") from e
+        _AUDIT.append("local", "review.update", name, finding_id=finding_id,
+                      status=target, revision=doc["revision"])
     return {"id": finding_id, "review": record, "revision": doc["revision"],
             "status": target, "verdict": target}
 
@@ -1512,6 +1516,7 @@ def export_report(name: str) -> dict[str, Any]:
         _logger.exception("导出报告失败 run=%s", name)
         raise HTTPException(500, "导出失败，请检查该 run 的审计产物后重试") from exc
     stats = summary.get("stats") or {}
+    _AUDIT.append("local", "export.report", name)
     return {
         "run": name,
         "generated_at": summary.get("generated_at"),
@@ -1548,6 +1553,8 @@ class ScanBody(BaseModel):
     config: str | None = None
     skip_benchmark: bool = True
     baseline: bool = True  # 默认同时跑确定性基线，供「模型/规则」双视图
+    max_files: int = 0
+    max_total_bytes: int = 0
     upload_id: str | None = None  # 由上传接口返回的临时目录 id；扫描后保留 UPLOAD_TTL_HOURS（默认 24h）
 
 
@@ -1771,6 +1778,10 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
         if body.skip_benchmark:
             cmd.append("--skip-benchmark")
         cmd.append("--baseline" if body.baseline else "--no-baseline")
+        if body.max_files:
+            cmd += ["--max-files", str(body.max_files)]
+        if body.max_total_bytes:
+            cmd += ["--max-total-bytes", str(body.max_total_bytes)]
 
         log_file = open(run_dir / "web_scan.log", "w", encoding="utf-8")
         popen_kwargs: dict[str, Any] = {
@@ -1823,8 +1834,12 @@ def stop_scan(job_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/audit")
-def read_audit(limit: int = Query(default=100, ge=1, le=1000)) -> dict[str, Any]:
-    return {"entries": _AUDIT.tail(limit), "chain_ok": _AUDIT.verify()}
+def read_audit(limit: int = Query(default=100, ge=1, le=1000),
+               target: str | None = None) -> dict[str, Any]:
+    entries = _AUDIT.tail(limit)
+    if target:
+        entries = [e for e in entries if e.get("target") == target]
+    return {"entries": entries, "chain_ok": _AUDIT.verify()}
 
 
 # ---------- 静态页面 ----------
