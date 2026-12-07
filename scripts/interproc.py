@@ -265,6 +265,9 @@ def _is_entry(node: ast.FunctionDef | ast.AsyncFunctionDef, file: str) -> bool:
     args = [a.arg for a in getattr(node.args, "args", [])]
     if args and args[0] in ("request", "req"):
         return True
+    if node.name in ("do_GET", "do_POST", "do_PUT", "do_DELETE", "do_HEAD") or \
+            node.name == "index" and args and args[0] == "self":
+        return True
     if node.name in _ENTRY_NAMES or node.name.endswith(("_handler", "_view", "_endpoint")):
         return True
     return any(token in deco for deco in _decorator_names(node) for token in _ENTRY_DECORATORS)
