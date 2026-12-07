@@ -270,3 +270,11 @@ def test_trend_data_comes_from_measured_files():
     fps = {r["name"]: r["fp"] for r in data["runs"]}
     assert fps["v2-temp0.1"] == 26 and fps["v3-temp0.0"] == 34
     assert all(r["tp"] == 0 for r in data["runs"])
+
+def test_codeql_ci_workflow_and_pack_contract():
+    import yaml
+    wf = yaml.safe_load(pathlib.Path(".github/workflows/codeql.yml").read_text(encoding="utf-8"))
+    # workflow_dispatch 必须存在（本机不能跑，靠手动触发验证）
+    assert "workflow_dispatch" in wf[True] or "workflow_dispatch" in wf.get("on", {})
+    pack = yaml.safe_load(pathlib.Path("codeql/queries/qlpack.yml").read_text(encoding="utf-8"))
+    assert pack["dependencies"]["codeql/python-all"] == "*"

@@ -1,0 +1,43 @@
+name: codeql
+
+# 本机沙箱无法写 CodeQL 查询包目录，CI 里用官方 action（自带 pack + 权限）验证 analyze。
+# 手动触发：Actions → codeql → Run workflow。
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 0"   # 每周一次，避免刷额度
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Init CodeQL (python) with AI sink queries
+        uses: github/codeql-action/init@v3
+        with:
+          languages: python
+          queries: ./codeql/queries
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:python"
+          output: codeql-results
+
+      - name: Upload SARIF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-sarif
+          path: codeql-results
+          if-no-files-found: warn

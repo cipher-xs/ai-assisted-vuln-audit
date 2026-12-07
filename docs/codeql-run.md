@@ -76,3 +76,16 @@ py -3.11 scripts/codeql_bridge.py --audit-results <run>/audit_results.jsonl `
 - 联动能力：**生成与转换已验证，执行待环境**；
 - 对外表述：`sink → .ql 自动生成（已验证）；有 CodeQL 数据库时自动 analyze（代码就绪，未在本机执行）`；
 - 不把 `codeql/queries/*.ql` 的生成当成"CodeQL 已跑出结果"。
+
+## CI 路线（analyze 的最后一步）
+
+已提交 `.github/workflows/codeql.yml`：
+- `workflow_dispatch` + 每周 schedule；
+- `github/codeql-action/init` 提供 `codeql/python-all` 查询包（本机缺的就是它）；
+- `queries: ./codeql/queries` 指向我们生成的 sink 查询（带 `qlpack.yml` 依赖声明）；
+- `analyze` 产出 SARIF 并上传 artifact。
+
+**状态**：workflow 已入库，但本机无法触发 GitHub Actions，**尚未实际运行**；
+在 GitHub 上手动 Run workflow 后，用 artifact 里的 SARIF 与 `scripts/codeql_bridge.py` 的
+`sarif_to_findings` 做最后对账。
+

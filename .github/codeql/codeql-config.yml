@@ -1,0 +1,4 @@
+name: "ai-audit-sinks"
+paths-ignore:
+  - experiments/archive/downloads
+  - experiments/runs
