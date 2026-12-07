@@ -31,7 +31,26 @@ Cannot create logs directory at 'D:\codeql_work\letta_db2\log'
 即 CodeQL 子进程在该沙箱下**无法在目标目录创建日志/诊断目录**（PowerShell 自身可写同一路径）。
 这属于运行环境权限，不是桥接代码问题。
 
-因此 **"真实跑库并产出 SARIF" 这一段没有执行证据**，只完成了生成与转换链路。
+因此原生 Windows CLI 建库失败。
+
+### Docker 路线（DB 创建成功，analyze 仍受阻）
+
+用 `python:3.11-slim` 容器 + 主机下载的 Linux CodeQL 包（容器内 GitHub 443 被拒），
+成功建库：
+
+```
+Successfully created database at /work/letta_db
+Processed 243 modules in 3.65s
+7.2M  /work/letta_db
+```
+
+但 `database analyze` 需要标准查询包 `codeql/python-all`，而：
+- 容器内无法访问 github.com，`codeql pack download` 失败；
+- 主机侧 `codeql pack download` 被沙箱拒绝写 `D:\codeql_work\packs`
+  （`AccessDeniedException`），与建库时同一类子进程写权限问题；
+- CLI 安装包本身**不附带** `qlpacks/`（已确认）。
+
+因此 **"真实跑库并产出 SARIF" 这一段仍无执行证据**：DB 创建已完成，analyze 卡在查询包获取。
 
 ## 环境修好后执行
 
