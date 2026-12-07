@@ -1,0 +1,3 @@
+id,file,line,category,hops,evidence,snippet,expected,annotator,note
+SEM-0001,wrapper/MavenWrapperDownloader.java,60,path_traversal,2,assign:mavenWrapperPropertyFile | assign:baseDirectory,mavenWrapperPropertyFileInputStream = new FileInputStream(mavenWrapperPropertyFile);,,,
+SEM-0002,ssrf/SSRFTask2.java,36,ssrf,0,entry:D:/ai源码审计/experiments/archive/downloads/WebGoat/src/main/java/org/owasp/webgoat/lessons/ssrf/SSRFTask2.java:furBall,try (InputStream in = new URL(url).openStream()) {,,,

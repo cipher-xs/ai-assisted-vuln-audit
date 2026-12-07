@@ -310,6 +310,12 @@ _ASSIGN_RE = re.compile(
     r"^\s*(?:let|var|const)?\s*(?P<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)"
     r"\s*(?::=|=)\s*(?P<expr>.+)$"
 )
+# Java/Go 的类型声明：`String sql = ...` / `final int x = ...` / `var s string = ...`
+_ASSIGN_TYPED_RE = re.compile(
+    r"^\s*(?:final\s+)?(?:[A-Za-z_][\w.<>\[\], ]*?)\s+"
+    r"(?P<names>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)"
+    r"\s*(?::=|=)\s*(?P<expr>.+)$"
+)
 _STRING_LITERAL_RE = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`[^`]*`", re.S)
 _ANNOTATION_SRC = r"@[A-Za-z_]\w*(?:\s*\([^)]*\))?"
 
@@ -587,7 +593,7 @@ def _line_heuristic(source: str, file: str | None = None, seeds_for=None) -> _Py
                     injected.add(name)
             i += 1
             continue
-        assigned = _ASSIGN_RE.match(line)
+        assigned = _ASSIGN_RE.match(line) or _ASSIGN_TYPED_RE.match(line)
         if assigned:
             names = [part.strip() for part in assigned.group("names").split(",") if part.strip()]
             _assign_multi(env, names or [], assigned.group("expr"))
