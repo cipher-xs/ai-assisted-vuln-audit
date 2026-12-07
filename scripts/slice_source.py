@@ -115,6 +115,7 @@ def slice_file(
     overlap: int,
     max_file_kb: int = 2048,
     report: dict | None = None,
+    boundary: bool = False,
 ) -> list[dict]:
     """按行数切分单个文件。
 
@@ -159,40 +160,54 @@ def slice_file(
         return []
 
     chunks: list[dict] = []
-    start = 0
-    # overlap 必须小于 max_lines，否则 step<=0 会无限循环
-    step = max(1, max_lines - min(overlap, max_lines - 1))
-    chunk_index = 0
 
-    while start < total:
-        end = min(start + max_lines, total)
-        chunk_lines = lines[start:end]
-        source_chunk = "\n".join(chunk_lines)
-
-        chunks.append({
+    def _make(chunk_start: int, chunk_end: int, symbol: str) -> dict:
+        source_chunk = "\n".join(lines[chunk_start - 1:chunk_end])
+        return {
             "file": str(file_path).replace(os.sep, "/"),
-            "line_start": start + 1,  # 人类可读，从 1 开始
-            "line_end": end,
+            "line_start": chunk_start,  # 人类可读，从 1 开始
+            "line_end": chunk_end,
             "source_chunk": source_chunk,
             # 内容指纹：断点续跑/增量缓存必须用它识别"同文件同范围但代码已改"
             "source_sha256": hashlib.sha256(source_chunk.encode("utf-8")).hexdigest(),
             "lang": LANG_MAP.get(file_path.suffix.lower(), "unknown"),
             "encoding": encoding,
             "replacement_chars": replaced,
-            "chunk_index": chunk_index,
-            # total_chunks 先占位，后面回填
+            "symbol": symbol,
+            "boundary": bool(symbol),
+            "chunk_index": 0,
             "total_chunks": 0,
-        })
+        }
 
-        chunk_index += 1
-        if end >= total:
-            break
-        start += step
+    boundary_spans = None
+    if boundary and file_path.suffix.lower() == ".py":
+        try:
+            import slice_boundary
+            boundary_spans = slice_boundary.merge_spans(
+                slice_boundary.spans(total, slice_boundary.top_level_ranges(content)),
+                max_lines)
+        except Exception as exc:  # 解析失败 → 回退行级，不丢文件
+            click.echo(f"[WARN] 边界切片失败，回退行级：{file_path.name}（{type(exc).__name__}）", err=True)
+            boundary_spans = None
 
-    # 回填 total_chunks
-    for c in chunks:
-        c["total_chunks"] = len(chunks)
+    if boundary_spans is not None:
+        for seg_start, seg_end, symbol in boundary_spans:
+            for win_start, win_end in slice_boundary.windows(seg_start, seg_end, max_lines, overlap):
+                chunks.append(_make(win_start, win_end, symbol))
+    else:
+        start = 0
+        # overlap 必须小于 max_lines，否则 step<=0 会无限循环
+        step = max(1, max_lines - min(overlap, max_lines - 1))
+        while start < total:
+            end = min(start + max_lines, total)
+            chunks.append(_make(start + 1, end, ""))
+            if end >= total:
+                break
+            start += step
 
+    for index, chunk in enumerate(chunks):
+        chunk["chunk_index"] = index
+        chunk["total_chunks"] = len(chunks)
     return chunks
 
 
@@ -203,6 +218,8 @@ def slice_file(
               help="输出 JSONL 路径，默认 ./experiments/runs/<timestamp>/slices.jsonl")
 @click.option("--config", "-c", default=None, type=click.Path(exists=True, dir_okay=False),
               help="YAML 配置文件，默认用内置默认值")
+@click.option("--boundary", is_flag=True, default=False,
+              help="Python 按函数/类边界切片（其他语言回退行级）")
 @click.option("--max-lines", default=250, show_default=True, help="单个切片最大行数")
 @click.option("--overlap", default=20, show_default=True, help="切片间重叠行数")
 @click.option("--max-file-kb", default=2048, show_default=True,
@@ -210,7 +227,7 @@ def slice_file(
 @click.option("--sidecar", default=None, type=click.Path(),
               help="把跳过的文件、编码异常与文件计数写成 JSON，供 run_all 写进 manifest")
 def main(target: str, output: str | None, config: str | None, max_lines: int,
-         overlap: int, max_file_kb: int, sidecar: str | None):
+         overlap: int, max_file_kb: int, sidecar: str | None, boundary: bool):
     """源码切片：按行数把目标目录的源码切成块，输出 JSONL。"""
 
     force_console_safe()
@@ -232,6 +249,7 @@ def main(target: str, output: str | None, config: str | None, max_lines: int,
             max_lines = sc.get("max_lines_per_chunk", max_lines)
             overlap = sc.get("overlap_lines", overlap)
             max_file_kb = sc.get("max_file_kb", max_file_kb)
+            boundary = bool(sc.get("boundary", boundary))
             include_ext = sc.get("include_ext", include_ext)
             exclude_dir = sc.get("exclude_dir", exclude_dir)
         except ImportError:
@@ -274,7 +292,7 @@ def main(target: str, output: str | None, config: str | None, max_lines: int,
     }
     with open(output, "w", encoding="utf-8") as f_out:
         for fp in tqdm(files, desc="Slicing"):
-            chunks = slice_file(fp, max_lines, overlap, max_file_kb, report)
+            chunks = slice_file(fp, max_lines, overlap, max_file_kb, report, boundary=boundary)
             if chunks:
                 report["files_sliced"] += 1
             for c in chunks:
