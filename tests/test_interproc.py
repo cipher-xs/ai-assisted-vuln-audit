@@ -104,3 +104,10 @@ def test_entry_detection_covers_route_and_main():
     })
     assert ("api.py", "handler") in index.tainted_params
     assert ("cli.py", "main") in index.tainted_params
+
+def test_django_view_request_param_is_entry():
+    """Python 视图首参 request 应视为入口，否则 Django/Flask 代码永远播不到。"""
+    files = {"views.py": "def index(request):\n    return os.system(request.GET['c'])\n"}
+    index = interproc.build(files)
+    seeds = index.seeds_for("views.py", "index")
+    assert seeds and seeds["request"].state == "reachable"

@@ -261,6 +261,10 @@ def _decorator_names(node: ast.AST) -> list[str]:
 
 
 def _is_entry(node: ast.FunctionDef | ast.AsyncFunctionDef, file: str) -> bool:
+    # Django/Flask 视图：首参是 request/req 即视为外部入口（否则靶场/业务代码一条都播不到）
+    args = [a.arg for a in getattr(node.args, "args", [])]
+    if args and args[0] in ("request", "req"):
+        return True
     if node.name in _ENTRY_NAMES or node.name.endswith(("_handler", "_view", "_endpoint")):
         return True
     return any(token in deco for deco in _decorator_names(node) for token in _ENTRY_DECORATORS)
