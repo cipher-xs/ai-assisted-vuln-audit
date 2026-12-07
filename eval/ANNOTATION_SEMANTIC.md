@@ -28,8 +28,8 @@ py -3.11 scripts/extract_semantic_candidates.py `
 ## 质量门槛
 
 - 双人独立标注，Cohen's κ ≥ 0.6 才入库；
-- 首批目标 50 条；**当前试点只有 6 个不同站点**（letta 5 + WebGoat 1；WebGoat 另有 117 条 `unknown` 未纳入）（letta/chi/petclinic 语料中 reachable 且去重后的全部），
-  先跑通 A/B 双标 + κ 流程，再扩语料。**瓶颈已定位**：Java 入口到 sink 的按位映射过严（WebGoat 680 切片仅 1 条 reachable），要凑到 20/50 必须先改 `interproc` 的 Java 入口参数映射；n<20 时 κ 只能证明流程可用，不能当一致性结论。
+- 首批目标 50 条；**当前试点 14 个不同站点**（letta 5 + WebGoat 9），由 `scripts/scan_entry_sinks.py` 从入口方法直接扫 sink 得到（不依赖规则命中）（letta/chi/petclinic 语料中 reachable 且去重后的全部），
+  先跑通 A/B 双标 + κ 流程，再扩语料。**瓶颈已定位并部分解决**：类型声明赋值曾导致 Java 传播失效（已修）；当前候选通过"入口方法→sink 扫描"得到 14 条，距 20 条还差语料/入口覆盖；n<20 时 κ 只能证明流程可用，不能当一致性结论。
 - 仲裁由第三人完成，分歧样本保留 `annotator` 字段；
 - 入库后转成 `eval/datasets/semantic-v1/`，走统一 schema 与 `manifest.json` 哈希。
 

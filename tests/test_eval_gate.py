@@ -153,3 +153,19 @@ def test_semantic_candidate_extractor(tmp_path):
     assert rows[0]["file"] == "pkg/a.py" and rows[0]["line"] == 10
     assert rows[0]["hops"] == 1
     assert rows[0]["expected"] == ""   # 脚本绝不自动填真值
+
+def test_entry_sink_scanner_finds_controller_flow():
+    import scan_entry_sinks
+    src = (
+        "@RestController\n"
+        "public class A {\n"
+        "  @PostMapping\n"
+        "  public void login(String username) {\n"
+        '    String sql = "select * from u where n=" + username;\n'
+        "    stmt.executeQuery(sql);\n"
+        "  }\n"
+        "}\n"
+    )
+    rows = scan_entry_sinks.scan({"A.java": src})
+    assert rows and rows[0]["category"] == "sql_injection", rows
+    assert rows[0]["expected"] == ""
