@@ -669,3 +669,17 @@ python scripts/run_all.py --target ./downloads/hackable-master --ground-truth ./
 ## License
 
 MIT —— 见仓库根目录 `LICENSE`。仅供研究使用。不得用于未经授权的渗透测试。
+
+## 评测图（可复跑）
+
+三张图全部由 `scripts/plot_eval.py` 从 `eval/results.json` 生成，无手填数字：
+
+![消融对比](docs/figures/ablation-precision.svg)
+
+![复核负担](docs/figures/review-burden.svg)
+
+![可达性覆盖](docs/figures/reachability-coverage.svg)
+
+> 图 1 省略了尚未测的配置（矩阵里显示为 n/a）；图 2 的 Leads/真值 = 每确认 1 条真值需看的线索数；
+> 图 3 的口径是 "只取 reachable 会漏 9/11"。
+> 复跑：`py -3.11 scripts/plot_eval.py`

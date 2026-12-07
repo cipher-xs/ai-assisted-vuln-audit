@@ -196,3 +196,10 @@ def test_semantic_kappa_is_recorded_with_provenance():
     assert m["annotation"]["kappa"] == 0.73
     assert m["annotation"]["reproducible"] is False
     assert "报告" in m["known_limits"]
+
+def test_eval_figures_generate_from_results(tmp_path):
+    import plot_eval
+    files = plot_eval.build(tmp_path)
+    assert len(files) == 3
+    text = "".join(f.read_text(encoding="utf-8") for f in files)
+    assert "letta-v1" in text and "Path" not in text

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="150">
+<text x="20" y="30" font-size="18" fill="#111">letta 39 条真值：可达性只覆盖 2/11（真值口径）</text>
+<rect x="20" y="55" width="640" height="34" fill="#e5e7eb" rx="4"/>
+<rect x="20" y="55" width="116" height="34" fill="#0f766e" rx="4"/>
+<text x="28" y="78" font-size="13" fill="#fff">reachable 2</text>
+<text x="146" y="78" font-size="13" fill="#334155">unknown/config/sanitized 9</text>
+<text x="20" y="118" font-size="12" fill="#64748b">只取 reachable 会漏 9/11；复核队列应为 reachable ∪ unknown</text>
+</svg>
