@@ -89,3 +89,35 @@ py -3.11 scripts/codeql_bridge.py --audit-results <run>/audit_results.jsonl `
 在 GitHub 上手动 Run workflow 后，用 artifact 里的 SARIF 与 `scripts/codeql_bridge.py` 的
 `sarif_to_findings` 做最后对账。
 
+## CI 验证结果（2026-12-07，真实运行）
+
+Workflow `codeql`（CLI 路线）在 GitHub Actions 上成功执行：
+
+- run id：`47776272040`（conclusion: success）
+- 步骤：托管 CodeQL CLI 2.27.6 → `database create --language=python --build-mode=none`
+  → `pack download codeql/python-all` → `database analyze` 显式传入 12 个 `.ql`
+- 产物：`ai-sinks.sarif`（4.6 KB artifact）
+- **结果 41 条**，全部来自我们生成的查询：
+  - `ai-sink/python/open` 38
+  - `ai-sink/python/load` 2
+  - `ai-sink/python/eval` 1
+- `codeql_bridge.sarif_to_findings` 映射出 41 条 findings，样例：
+  `demo_target/api/payment.py:17`（eval）、`webapp/app.py:555`（open）、`webapp/audit_log.py:38`（open）
+
+### 说明
+
+- 这次 CI 扫描的是**本项目仓库**（checkout 的是 workspace 自身），不是 letta；
+  letta 的库已在本地 Docker 中建成（`D:\codeql_work\letta_db`），可挂载到 CI 或任一台 Linux 机器复跑；
+- 第一次 CI 失败的原因已记录：`ai-sinks.qls` 的 `from: .` 不是合法 pack 名；改 `from: ai-audit/sinks` 后
+  action 路线仍回落到默认 suite，最终改为 **CLI workflow + 显式 .ql 列表**；
+- 另一个坑：12 个 `.ql` 曾未入库，CI 里 `find` 为空 → 0 查询；已提交（`d0e0a92`）。
+
+### 复跑
+
+在 GitHub Actions → codeql → Run workflow；或本地容器：
+
+```bash
+codeql database analyze "$DB" $(find codeql/queries -name '*.ql') \
+  --format=sarif-latest --output ai-sinks.sarif --threads=2
+```
+

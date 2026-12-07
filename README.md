@@ -547,7 +547,7 @@ codeql query compile CustomQuery.ql
 | 真值扩到 150+ 条 + holdout | 🟡 部分完成 | holdout 机制已落地（lock + CI 校验）：letta 39 + path/ssrf 35 + semantic 17 = **91**；150+ 待人工标注 |
 | 多模型对比（并集补漏 / 交集降噪） | ✅ 已实现（一次实验） | codellama+qwen 并集 TP 仍 **0**、交集为空；qwen 25 条标记中 flow 类 0 条 → 无互补性；见 `eval/MULTIMODEL.md` |
 | 实验误报自动统计 + 趋势 | ✅ 工具+5 次数据 | `eval_trend.py` 已落地；5 次 run 的模型 FP 0–37、TP 恒 0；趋势图未画 |
-| 与 CodeQL 数据库联动 | 🟡 部分完成 | sink→`.ql` 已验证（12 个）；Docker 内建库成功；`analyze` 走 `.github/workflows/codeql.yml`（待 GitHub 触发）；见 `docs/codeql-run.md` |
+| 与 CodeQL 数据库联动 | ✅ 已实现 | sink→`.ql`（12 个）；CI analyze 成功产出 **41 条 ai-sink 结果**（run 47776272040）；见 `docs/codeql-run.md` |
 
 ---
 
