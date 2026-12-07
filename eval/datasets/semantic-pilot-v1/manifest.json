@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "name": "semantic-pilot-v1",
+  "license": "mixed (Apache-2.0 / GPL-2.0 / MIT)",
+  "created_at": "2026-12-07",
+  "samples_sha256": "a0de0b6c71035f9b0470192df9c681874def0dc30817647214d8c88466d66b9e",
+  "count": 16,
+  "splits": {
+    "holdout": 16
+  },
+  "known_limits": "仅 1 名标注人（lead）；confidence=low；未做双标 κ；不得当作一致性/精度结论。"
+}

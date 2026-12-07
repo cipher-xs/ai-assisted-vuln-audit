@@ -6,5 +6,9 @@
   "path-ssrf-v1": {
     "samples_sha256": "b7b97b3701717e1af86f928b031ff700f3249d3bc74c774280719f49a60aa506",
     "count": 35
+  },
+  "semantic-pilot-v1": {
+    "samples_sha256": "a0de0b6c71035f9b0470192df9c681874def0dc30817647214d8c88466d66b9e",
+    "count": 16
   }
 }

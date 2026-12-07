@@ -182,3 +182,9 @@ def test_holdout_lock_matches_and_detects_tamper(tmp_path):
     target.write_text(target.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     errors = check_holdout.check(tmp_path / "datasets", lock)
     assert any("letta-v1" in e for e in errors), errors
+
+def test_semantic_pilot_is_registered_but_marked_unmeasured():
+    rows = {(r["dataset"], r["config"]): r for r in eval_matrix.build_rows()}
+    row = rows[("semantic-pilot-v1", "rules+llm")]
+    assert row["TP"] == "n/a" and row["n"] == "16"
+    assert "单一标注人" in row["备注"] or "1 名标注人" in row["备注"]

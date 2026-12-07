@@ -165,6 +165,16 @@
       "n": 21,
       "note": "13B AUC=0.5（良性 no 0/15）；通道已关闭，仅保留记录",
       "source": "docs/studies/triage-decision/README.md"
+    },
+    {
+      "dataset": "semantic-pilot-v1",
+      "config": "rules+llm",
+      "tp": null,
+      "fp": null,
+      "fn": null,
+      "truth_positives": 16,
+      "n": 16,
+      "note": "16 站点；仅 1 名标注人（confidence=low），未做双标 κ；尚未跑该集合的规则/模型对照，故全为 n/a"
     }
   ]
 }
