@@ -200,7 +200,7 @@ def test_semantic_kappa_is_recorded_with_provenance():
 def test_eval_figures_generate_from_results(tmp_path):
     import plot_eval
     files = plot_eval.build(tmp_path)
-    assert len(files) == 3
+    assert len(files) == 4
     text = "".join(f.read_text(encoding="utf-8") for f in files)
     assert "letta-v1" in text and "Path" not in text
 
@@ -263,3 +263,10 @@ def test_multimodel_rows_are_measured_and_negative():
     assert "weak_transport" in qwen["备注"]
     inter = rows[("letta-v1", "multi:intersection")]
     assert inter["TP"] == "0" and inter["FP"] == "0"
+
+def test_trend_data_comes_from_measured_files():
+    import json
+    data = json.loads(pathlib.Path("eval/trend.json").read_text(encoding="utf-8"))
+    fps = {r["name"]: r["fp"] for r in data["runs"]}
+    assert fps["v2-temp0.1"] == 26 and fps["v3-temp0.0"] == 34
+    assert all(r["tp"] == 0 for r in data["runs"])

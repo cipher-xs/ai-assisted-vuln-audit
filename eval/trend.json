@@ -1,0 +1,46 @@
+{
+  "dataset": "letta-v1",
+  "runs": [
+    {
+      "name": "v1-temp0.1",
+      "audit": "experiments/runs/letta_llm/audit_results.jsonl",
+      "tp": 0,
+      "fp": 37,
+      "fn": 11,
+      "truth": 11
+    },
+    {
+      "name": "v2-temp0.1",
+      "audit": "experiments/runs/letta_llm/audit_results_v2.jsonl",
+      "tp": 0,
+      "fp": 26,
+      "fn": 11,
+      "truth": 11
+    },
+    {
+      "name": "v3-temp0.0",
+      "audit": "experiments/runs/letta_llm/audit_results_v3.jsonl",
+      "tp": 0,
+      "fp": 34,
+      "fn": 11,
+      "truth": 11
+    },
+    {
+      "name": "boundary",
+      "audit": "experiments/runs/letta_boundary/audit_results.jsonl",
+      "tp": 0,
+      "fp": 37,
+      "fn": 11,
+      "truth": 11
+    },
+    {
+      "name": "qwen-7b",
+      "audit": "experiments/runs/letta_qwen/audit_results.jsonl",
+      "tp": 0,
+      "fp": 0,
+      "fn": 11,
+      "truth": 11
+    }
+  ],
+  "note": "同数据同 prompt；qwen 使用 qwen2.5-coder:7b，其余 codellama:7b"
+}

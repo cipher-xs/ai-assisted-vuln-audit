@@ -680,6 +680,8 @@ MIT —— 见仓库根目录 `LICENSE`。仅供研究使用。不得用于未�
 
 ![可达性覆盖](docs/figures/reachability-coverage.svg)
 
+![误报趋势](docs/figures/fp-trend.svg)
+
 > 图 1 省略了尚未测的配置（矩阵里显示为 n/a）；图 2 的 Leads/真值 = 每确认 1 条真值需看的线索数；
 > 图 3 的口径是 "只取 reachable 会漏 9/11"。
 > 复跑：`py -3.11 scripts/plot_eval.py`

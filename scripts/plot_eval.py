@@ -56,6 +56,28 @@ def _coverage_svg() -> str:
     ])
 
 
+def _trend_svg() -> str:
+    data = json.loads((ROOT / "eval" / "trend.json").read_text(encoding="utf-8"))
+    runs = data["runs"]
+    width, height = 900, 380
+    left, top, bar_w, gap = 80, 60, 90, 40
+    max_fp = max((r["fp"] for r in runs), default=1) or 1
+    plot_h = height - top - 70
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">',
+             '<text x="20" y="30" font-size="18" fill="#111">图4 误报趋势（同一 letta 数据集，5 次运行；TP 恒为 0）</text>']
+    for i, run in enumerate(runs):
+        x = left + i * (bar_w + gap)
+        h = max(2, int(plot_h * run["fp"] / max_fp))
+        y = top + plot_h - h
+        parts.append(f'<rect x="{x}" y="{y}" width="{bar_w}" height="{h}" fill="#b45309" rx="3"/>')
+        parts.append(f'<text x="{x}" y="{y - 6}" font-size="12" fill="#333">FP {run["fp"]}</text>')
+        parts.append(f'<text x="{x}" y="{top + plot_h + 18}" font-size="11" fill="#444">{run["name"]}</text>')
+        parts.append(f'<text x="{x}" y="{top + plot_h + 34}" font-size="10" fill="#777">TP {run["tp"]}</text>')
+    parts.append(f'<line x1="{left - 6}" y1="{top + plot_h}" x2="{width - 20}" y2="{top + plot_h}" stroke="#94a3b8"/>')
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
 def build(out_dir: Path = OUT) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = _rows()
@@ -76,6 +98,7 @@ def build(out_dir: Path = OUT) -> list[Path]:
         ("ablation-precision.svg", _bar_svg("图1 线索级 Precision（n/a 配置已省略）", precision)),
         ("review-burden.svg", _bar_svg("图2 复核负担：每确认 1 条真值需看的线索数", burden, fmt="{:.2f}")),
         ("reachability-coverage.svg", _coverage_svg()),
+        ("fp-trend.svg", _trend_svg()),
     ):
         path = out_dir / name
         path.write_text(svg, encoding="utf-8")
