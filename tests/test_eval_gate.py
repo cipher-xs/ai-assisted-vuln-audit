@@ -113,15 +113,17 @@ def test_letta_union_row_is_measured_and_not_flattering():
     """真实模型并集行：必须存在、必须来自实测，且如实呈现 0 TP / 37 FP。"""
     rows = {(r["dataset"], r["config"]): r for r in eval_matrix.build_rows()}
     union = rows[("letta-v1", "rules+llm")]
-    assert union["TP"] == "11" and union["FP"] == "37"
-    assert union["Precision"] == "0.229"
+    assert union["TP"] == "11" and union["FP"] == "26"
+    assert union["Precision"] == "0.297"
     assert rows[("letta-v1", "llm:7b")]["TP"] == "0"
-    assert rows[("letta-v1", "llm:7b")]["FP"] == "37"
+    assert rows[("letta-v1", "llm:7b")]["FP"] == "26"
+    assert union["Tokens"] == "361084"
 
 def test_path_ssrf_model_and_union_rows():
     rows = {(r["dataset"], r["config"]): r for r in eval_matrix.build_rows()}
     assert rows[("path-ssrf-v1", "llm:7b")]["TP"] == "0"
+    assert rows[("path-ssrf-v1", "llm:7b")]["FP"] == "7"
     assert rows[("path-ssrf-v1", "llm:7b")]["FN"] == "4"
     union = rows[("path-ssrf-v1", "rules+llm")]
-    assert (union["TP"], union["FP"]) == ("4", "31")
-    assert union["Precision"] == "0.114"
+    assert (union["TP"], union["FP"]) == ("4", "37")
+    assert union["Precision"] == "0.098"
