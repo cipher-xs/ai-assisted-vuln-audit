@@ -543,11 +543,11 @@ codeql query compile CustomQuery.ql
 | **编码探测与旁路清单** | ✅ 已实现 | BOM/utf-8/gb18030 探测；跳过文件与替换字符写入 `slices_meta.json` 与 manifest |
 | **可安装包** | ✅ 已实现 | `pyproject.toml` + `audit-*` 命令行入口；`SECURITY.md` / `CHANGELOG.md` |
 | **Windows 默认代码页 CI** | ✅ 已实现 | `.github/workflows/test.yml` 增加 windows-latest job，不设 PYTHONUTF8，专门复现 GBK 编码问题 |
-| 按函数/类边界切片（LSP） | 🚧 规划中 | 需 tree-sitter 或 LSP 协议；**这是当前召回的第一瓶颈** |
-| 真值扩到 150+ 条 + holdout | 🚧 规划中 | 现有 45 条只在 demo_target 上，无留出集 |
-| 多模型对比（同一个切片喂 2 个模型取交集） | 🚧 规划中 | 减少漏报 |
-| 实验误报自动统计 + 趋势 | 🚧 规划中 | 需要积累 5+ 次实验数据 |
-| 与 CodeQL 数据库联动（AI 建议的 sink 自动跑 ql） | 💡 可扩展 | 见 Roadmap |
+| 按函数/类边界切片 | ✅ 已实现（Python AST；Go/Java 括号启发式） | 实测**未提升召回**（模型 TP 仍 0，path/ssrf FP 37→41），默认关闭；见 `eval/BOUNDARY.md` |
+| 真值扩到 150+ 条 + holdout | 🟡 部分完成 | holdout 机制已落地（lock + CI 校验）：letta 39 + path/ssrf 35 + semantic 17 = **91**；150+ 待人工标注 |
+| 多模型对比（并集补漏 / 交集降噪） | 🚧 规划中 | 注意：**交集降误报，并集才减漏报**，两者要分开评估 |
+| 实验误报自动统计 + 趋势 | 🟡 部分完成 | 已有 3 次重复实验（FP 26–37）与矩阵门禁；趋势图未做（“5+ 次”不是硬门槛） |
+| 与 CodeQL 数据库联动 | 🟡 部分完成 | sink→`.ql` 生成已验证（12 个）；真实 `analyze` 受沙箱阻塞；见 `docs/codeql-run.md` |
 
 ---
 
