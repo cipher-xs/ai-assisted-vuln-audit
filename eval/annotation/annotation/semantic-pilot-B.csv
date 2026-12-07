@@ -1,0 +1,7 @@
+id,file,line,category,hops,evidence,snippet,expected_A,note_A,expected_B,note_B
+SEM-P01,cli/cli_config.py,1165,path_traversal,0,,"with open(filename, ""r"", encoding=""utf-8"") as file:",,,,
+SEM-P02,cli/cli_config.py,1222,path_traversal,0,,"with open(filename, ""r"", encoding=""utf-8"") as f:",,,,
+SEM-P03,letta/interface.py,190,command_injection,0,,msg_dict = eval(function_args),,,,
+SEM-P04,letta/interface.py,216,command_injection,0,,msg_dict = eval(function_args),,,,
+SEM-P05,ssrf/SSRFTask2.java,36,ssrf,0,entry:D:/ai源码审计/experiments/archive/downloads/WebGoat/src/main/java/org/owasp/webgoat/lessons/ssrf/SSRFTask2.java:furBall,try (InputStream in = new URL(url).openStream()) {,,,,
+SEM-P06,v1/sources.py,196,path_traversal,0,,"with open(file_path, ""wb"") as buffer:",,,,
