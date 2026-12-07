@@ -144,7 +144,7 @@ def test_semantic_candidate_extractor(tmp_path):
         "success": True, "chunk_meta": {"file": "pkg/a.py"},
         "parsed": {"findings": [
             {"snippet_line": 10, "category": "command_injection",
-             "taint": {"state": "reachable", "reason": "via a->b"}},
+             "taint": {"state": "reachable", "source": "entry:x", "path": ["via a->b"]}},
             {"snippet_line": 20, "category": "xss", "taint": {"state": "unknown"}},
         ]}}, ensure_ascii=False) + "\n", encoding="utf-8")
     out = tmp_path / "c.csv"

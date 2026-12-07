@@ -28,21 +28,18 @@ def extract(results_path: Path) -> list[dict]:
         file = _short((row.get("chunk_meta") or {}).get("file", ""))
         for finding in (row.get("parsed") or {}).get("findings") or []:
             taint = finding.get("taint") or {}
-            reason = str(taint.get("reason") or "")
             if taint.get("state") != "reachable":
                 continue
-            key = (file, finding.get("snippet_line"), finding.get("category"))
-            if key in seen:
-                continue
-            seen.add(key)
-            hops = reason.count("->")  # 0 表示同文件/同函数可达；>0 表示经调用跳转
+            chain = taint.get("path") or []
+            evidence = " | ".join(chain) if chain else str(taint.get("source") or "")
+            hops = len(chain)  # path 为空 = 入口直接可达；>0 = 经调用跳转
             rows.append({
                 "id": f"SEM-{len(rows) + 1:04d}",
                 "file": file,
                 "line": finding.get("snippet_line"),
                 "category": finding.get("category"),
                 "hops": hops,
-                "evidence": reason[:200],
+                "evidence": evidence[:200],
                 "snippet": str(finding.get("snippet") or "")[:120].replace("\n", " "),
                 "expected": "",
                 "annotator": "",
