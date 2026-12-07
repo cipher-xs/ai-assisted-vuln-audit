@@ -28,7 +28,7 @@ py -3.11 scripts/extract_semantic_candidates.py `
 ## 质量门槛
 
 - 双人独立标注，Cohen's κ ≥ 0.6 才入库；
-- 首批目标 50 条；**当前试点 16 个不同站点**（letta 5 + WebGoat 9 + pygoat 2）；DSVW 试过但 0 候选——它的 sink 在无参 helper 里、请求经 `self.path`/全局访问，当前行级传播不跟踪全局/属性，属已知限制，由 `scripts/scan_entry_sinks.py` 从入口方法直接扫 sink 得到（不依赖规则命中）（letta/chi/petclinic 语料中 reachable 且去重后的全部），
+- 首批目标 50 条；**当前试点 16 个不同站点**（letta 5 + WebGoat 9 + pygoat 2）；DSVW / VulnerableApp / JavaVulnerableLab（仓库已不可用）均试过，0 条新候选——它的 sink 在无参 helper 里、请求经 `self.path`/全局访问，当前行级传播不跟踪全局/属性，属已知限制，由 `scripts/scan_entry_sinks.py` 从入口方法直接扫 sink 得到（不依赖规则命中）（letta/chi/petclinic 语料中 reachable 且去重后的全部），
   先跑通 A/B 双标 + κ 流程，再扩语料。**瓶颈已定位并部分解决**：类型声明赋值曾导致 Java 传播失效（已修）；当前候选通过"入口方法→sink 扫描"得到 14 条，距 20 条还差语料/入口覆盖；n<20 时 κ 只能证明流程可用，不能当一致性结论。
 - 仲裁由第三人完成，分歧样本保留 `annotator` 字段；
 - 入库后转成 `eval/datasets/semantic-v1/`，走统一 schema 与 `manifest.json` 哈希。

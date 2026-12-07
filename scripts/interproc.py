@@ -702,7 +702,9 @@ def _collect_java(file: str, source: str, index: Index) -> None:
         type_env.update(_java_param_types(params_text))
         index.functions.setdefault(name, []).append(
             FuncInfo(file=file, name=name, lineno=lineno, params=params,
-                     is_entry=sticky_entry or pending_entry or name == "main",
+                     is_entry=(sticky_entry or pending_entry or name == "main"
+                          or name in ("doGet", "doPost", "doPut", "doDelete")
+                          or "HttpServletRequest" in (params_text or "")),
                      owner=current_class, lang="java"))
         pending_entry = False
         current = name
