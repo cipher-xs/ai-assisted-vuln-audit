@@ -79,7 +79,7 @@
       "fn": 0,
       "truth_positives": 4,
       "n": 35,
-      "note": "并集 P 0.114/0.098/0.108（v1/v2/v3），TP 恒 4；模型未新增 TP",
+      "note": "三次并集：P 0.114/0.098/0.108（v1/v2/v3），FP 31/37/33，TP 恒 4；模型未新增 TP",
       "source": "experiments/runs/letta_llm/{audit_results,baseline_results}.jsonl",
       "tokens": null
     },
