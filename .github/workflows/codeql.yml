@@ -1,43 +1,57 @@
 name: codeql
 
-# 本机沙箱无法写 CodeQL 查询包目录，CI 里用官方 action（自带 pack + 权限）验证 analyze。
-# 手动触发：Actions → codeql → Run workflow。
+# 本机沙箱无法写 CodeQL 查询包目录；CI 里用托管 CodeQL CLI 直接跑我们的 sink pack，
+# 避免 action 的默认 suite 行为。手动触发：Actions → codeql → Run workflow。
 on:
-  workflow_dispatch:
+  workflow_dispatch: {}
   schedule:
-    - cron: "0 3 * * 0"   # 每周一次，避免刷额度
+    - cron: "0 3 * * 0"
 
 permissions:
   contents: read
-  security-events: write
-  actions: read
 
 jobs:
   analyze:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: Init CodeQL (python) with AI sink queries
-        uses: github/codeql-action/init@v3
-        with:
-          languages: python
-          queries: ./codeql/queries/ai-sinks.qls
-          config-file: ./.github/codeql/codeql-config.yml
+      - name: Locate CodeQL CLI
+        run: |
+          CODEQL=$(ls -d /opt/hostedtoolcache/CodeQL/*/x64/codeql/codeql | tail -1)
+          echo "CODEQL=$CODEQL" >> "$GITHUB_ENV"
+          "$CODEQL" version
 
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
+      - name: Create Python database
+        run: |
+          "$CODEQL" database create "$RUNNER_TEMP/letta_db" --language=python \
+            --build-mode=none --source-root . --threads=2
 
-      - name: Analyze
-        uses: github/codeql-action/analyze@v3
-        with:
-          category: "/language:python"
-          output: codeql-results
+      - name: Download query packs
+        run: |
+          "$CODEQL" pack download codeql/python-all
+          "$CODEQL" resolve packs
+
+      - name: Analyze with AI sink pack
+        run: |
+          "$CODEQL" database analyze "$RUNNER_TEMP/letta_db" ./codeql/queries \
+            --format=sarif-latest --output "$RUNNER_TEMP/ai-sinks.sarif" --threads=2
+
+      - name: Show SARIF summary
+        run: |
+          python3 - <<'PY'
+          import json, collections, os
+          p = os.environ["RUNNER_TEMP"] + "/ai-sinks.sarif"
+          d = json.load(open(p, encoding="utf-8"))
+          res = [r for run in d.get("runs", []) for r in run.get("results", [])]
+          print("results:", len(res))
+          print("rules:", collections.Counter(r.get("ruleId") for r in res).most_common(10))
+          PY
 
       - name: Upload SARIF artifact
         uses: actions/upload-artifact@v4
         with:
-          name: codeql-sarif
-          path: codeql-results
-          if-no-files-found: warn
+          name: ai-sinks-sarif
+          path: ${{ runner.temp }}/ai-sinks.sarif
+          if-no-files-found: error
