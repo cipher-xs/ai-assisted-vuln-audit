@@ -21,6 +21,16 @@ WARNING: Diagnostic directory ... is not writable
 尝试过：`--build-mode=none`、`--build-mode none`、`--command "py -3.11 -c pass"`，
 Python extractor 仍走 autobuild 并失败；工作区路径含中文时还会出现 diagnostic 目录告警。
 
+进一步尝试（ASCII 路径 `D:\codeql_work` + 把 Python 加进 PATH + `--build-mode none`）仍失败：
+
+```
+Cannot create logs directory at 'D:\codeql_work\letta_db2\log'
+(eventual cause: AccessDeniedException "D:\codeql_work\letta_db2")
+```
+
+即 CodeQL 子进程在该沙箱下**无法在目标目录创建日志/诊断目录**（PowerShell 自身可写同一路径）。
+这属于运行环境权限，不是桥接代码问题。
+
 因此 **"真实跑库并产出 SARIF" 这一段没有执行证据**，只完成了生成与转换链路。
 
 ## 环境修好后执行
