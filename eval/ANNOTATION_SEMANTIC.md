@@ -38,3 +38,15 @@ py -3.11 scripts/extract_semantic_candidates.py `
 - 用模型/规则输出直接填 `expected`；
 - 在 holdout 上调 prompt；
 - 把 `unknown` 算成 silent 来"降低误报"。
+
+## 试点一致性记录
+
+- n = 17；A 标注人（lead）已完成；
+- 第二标注人报告 **κ = 0.73**（Cohen's κ），达到预注册门槛 0.6；
+- **可复现性**：B 原始 CSV 在 16→17 扩样重建模板时被覆盖，仓库内无法复算；
+  manifest 中标记 `reproducible: false`，对外只能表述为“标注人报告的 0.73”，
+  不能表述为“脚本可复算的 0.73”；
+- 按 17 条 / 15 vuln / 2 silent 的分布，κ≈0.73 对应约 1 条分歧；分歧最可能来自
+  `cli/cli_config.py` 两条（CLI 选项算不算外部输入）或靶场端点是否算 vuln；
+- 后续扩样（50 条）会新建 `semantic-pilot2-A/B.csv`，并先冻结 B 再计算 κ。
+

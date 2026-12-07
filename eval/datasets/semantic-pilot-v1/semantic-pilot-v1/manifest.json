@@ -8,5 +8,16 @@
   "splits": {
     "holdout": 17
   },
-  "known_limits": "仅 1 名标注人（lead）；confidence=low；未做双标 κ；不得当作一致性/精度结论。"
+  "known_limits": "17 站点；A 已标；κ=0.73（n=17）为第二标注人报告值，B 文件丢失、不可复现；不得当作独立可复算的一致性结论。",
+  "annotation": {
+    "annotators": [
+      "lead",
+      "second-annotator"
+    ],
+    "method": "cohen_kappa",
+    "kappa": 0.73,
+    "n": 17,
+    "provenance": "第二标注人报告值；原始 B 文件在模板重建时被覆盖，无法由仓库复现",
+    "reproducible": false
+  }
 }

@@ -188,3 +188,11 @@ def test_semantic_pilot_is_registered_but_marked_unmeasured():
     row = rows[("semantic-pilot-v1", "rules+llm")]
     assert row["TP"] == "n/a" and row["n"] == "16"
     assert "单一标注人" in row["备注"] or "1 名标注人" in row["备注"]
+
+def test_semantic_kappa_is_recorded_with_provenance():
+    import json
+    m = json.loads(pathlib.Path("eval/datasets/semantic-pilot-v1/manifest.json")
+                   .read_text(encoding="utf-8"))
+    assert m["annotation"]["kappa"] == 0.73
+    assert m["annotation"]["reproducible"] is False
+    assert "报告" in m["known_limits"]
