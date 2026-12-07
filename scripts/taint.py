@@ -45,6 +45,9 @@ _SOURCE_NAME_RE = re.compile(
 _SOURCE_ATTRS = (
     "request.", "self.request.", "flask.request.", "req.", "os.environ", "sys.argv",
     "input(", "raw_input(", "kwargs", "args.get", "request.args", "request.form",
+    # Servlet/Spring/Flask 请求访问器：不依赖入口参数被传进来
+    "getParameter(", "getHeader(", "getQueryString(", "getInputStream(", "getCookies(",
+    "request.GET", "request.POST", "request.get_json", "request.values",
     # 上传文件名与 agent 工具参数：真实漏洞样本（letta sources.py / extras.py）的主要来源
     ".filename", "request.files", "files[", ".arguments", "tool_call",
     "request.json", "request.data", "params[", "argv[",

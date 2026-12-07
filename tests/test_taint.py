@@ -163,3 +163,14 @@ def test_upload_filename_and_tool_arguments_are_sources():
     analyzer = taint.analyze(tool)
     verdict = taint.classify_sink_line(analyzer, 2, "    return open(filename)")
     assert verdict["state"] == "reachable", verdict
+
+def test_http_request_accessors_are_sources():
+    java = (
+        "public void doGet(HttpServletRequest request, HttpServletResponse resp) {\n"
+        "    String id = request.getParameter(\"id\");\n"
+        "    stmt.executeQuery(\"select * from t where id=\" + id);\n"
+        "}\n"
+    )
+    analyzer = taint.analyze(java, "java", file="A.java")
+    verdict = taint.classify_sink_line(analyzer, 3, java.splitlines()[2])
+    assert verdict and verdict["state"] == "reachable", verdict

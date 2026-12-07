@@ -40,7 +40,14 @@ def _short(path: str) -> str:
 def scan(files: dict[str, str]) -> list[dict]:
     index = interproc.build(files)
     interproc.propagate(index)
-    seeded_files = sorted({f for (f, _fn), params in index.tainted_params.items() if params})
+    seeded_files = {f for (f, _fn), params in index.tainted_params.items() if params}
+    # 请求访问器本身就是源：即使文件没有入口种子，也要扫（Servlet/lesson/无注解方法）
+    source_files = {
+        f for f, src in files.items()
+        if any(marker in src for marker in ("getParameter(", "getHeader(", "getQueryString(",
+                                            "request.", "request.args", "request.GET"))
+    }
+    seeded_files = sorted(seeded_files | source_files)
     rows, seen = [], set()
     for file in seeded_files:
         source = files.get(file)
