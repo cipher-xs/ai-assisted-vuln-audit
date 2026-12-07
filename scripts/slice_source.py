@@ -180,12 +180,14 @@ def slice_file(
         }
 
     boundary_spans = None
-    if boundary and file_path.suffix.lower() == ".py":
+    if boundary and file_path.suffix.lower() in (".py", ".go", ".java"):
         try:
             import slice_boundary
+            ranges = slice_boundary.ranges_for(content, file_path.suffix.lower())
+            if ranges is None:
+                raise ValueError("unsupported")
             boundary_spans = slice_boundary.merge_spans(
-                slice_boundary.spans(total, slice_boundary.top_level_ranges(content)),
-                max_lines)
+                slice_boundary.spans(total, ranges), max_lines)
         except Exception as exc:  # 解析失败 → 回退行级，不丢文件
             click.echo(f"[WARN] 边界切片失败，回退行级：{file_path.name}（{type(exc).__name__}）", err=True)
             boundary_spans = None

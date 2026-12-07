@@ -169,3 +169,15 @@ def test_entry_sink_scanner_finds_controller_flow():
     rows = scan_entry_sinks.scan({"A.java": src})
     assert rows and rows[0]["category"] == "sql_injection", rows
     assert rows[0]["expected"] == ""
+
+def test_holdout_lock_matches_and_detects_tamper(tmp_path):
+    import check_holdout
+    lock = pathlib.Path("eval/holdout.lock")
+    assert check_holdout.check(pathlib.Path("eval/datasets"), lock) == []
+    # 篡改副本 → 必须报错
+    import shutil
+    shutil.copytree("eval/datasets", tmp_path / "datasets")
+    target = tmp_path / "datasets" / "letta-v1" / "samples.jsonl"
+    target.write_text(target.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    errors = check_holdout.check(tmp_path / "datasets", lock)
+    assert any("letta-v1" in e for e in errors), errors

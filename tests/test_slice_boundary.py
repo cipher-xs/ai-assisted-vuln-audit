@@ -53,9 +53,9 @@ def test_windows_split_long_symbol_with_overlap():
     assert all(b[0] > a[0] for a, b in zip(windows, windows[1:]))
 
 
-def test_non_python_falls_back_to_line_mode(tmp_path):
-    path = tmp_path / "m.go"
-    path.write_text("package x\nfunc main() {}\n", encoding="utf-8")
+def test_unsupported_language_falls_back_to_line_mode(tmp_path):
+    path = tmp_path / "m.rb"
+    path.write_text("def foo\nend\n", encoding="utf-8")
     chunks = slice_source.slice_file(path, max_lines=120, overlap=20, boundary=True)
     assert chunks and all(c["symbol"] == "" for c in chunks)
 
@@ -65,3 +65,52 @@ def test_merge_spans_keeps_chunks_bounded():
     assert merged[0] == (1, 20, "a|b")       # 小符号合并
     assert merged[1][2] == "big"             # 超长符号单独保留，交给 windows
     assert merged[-1][0] == 501
+
+GO_SRC = """package demo
+
+func alpha(x int) int {
+    if x > 0 {
+        return x
+    }
+    return 0
+}
+
+func (s *Server) beta(p string) {
+    println(p)
+}
+"""
+
+JAVA_SRC = """public class A {
+    public void alpha(String x) {
+        if (x != null) {
+            System.out.println(x);
+        }
+    }
+
+    private int beta(int y) {
+        return y + 1;
+    }
+}
+"""
+
+
+def test_go_boundaries():
+    ranges = slice_boundary.go_ranges(GO_SRC)
+    names = [r[2] for r in ranges]
+    assert names == ["alpha", "beta"], ranges
+    assert ranges[0][2] == "alpha"
+
+
+def test_java_boundaries():
+    ranges = slice_boundary.java_ranges(JAVA_SRC)
+    names = [r[2] for r in ranges]
+    assert names == ["alpha", "beta"], ranges
+
+
+def test_go_java_slice_file_boundary(tmp_path):
+    go = tmp_path / "a.go"; go.write_text(GO_SRC, encoding="utf-8")
+    chunks = slice_source.slice_file(go, 120, 20, boundary=True)
+    assert any("alpha" in (c["symbol"] or "") for c in chunks)
+    java = tmp_path / "A.java"; java.write_text(JAVA_SRC, encoding="utf-8")
+    chunks = slice_source.slice_file(java, 120, 20, boundary=True)
+    assert any("alpha" in (c["symbol"] or "") for c in chunks)

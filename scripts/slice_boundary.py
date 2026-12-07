@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import re
 
 
 def top_level_ranges(source: str) -> list[tuple[int, int, str]]:
@@ -69,3 +70,79 @@ def merge_spans(spans: list[tuple[int, int, str]], max_lines: int) -> list[tuple
     if cur is not None:
         merged.append((cur[0], cur[1], cur[2]))
     return merged
+
+_CONTROL = {"if", "for", "while", "switch", "catch", "synchronized", "return", "new", "else", "do"}
+
+
+def _mask_strings(line: str) -> str:
+    """把字符串/字符字面量替换成空格，避免括号计数被字符串里的花括号干扰。"""
+    out, quote, esc = [], None, False
+    for ch in line:
+        if quote:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = None
+            out.append(" ")
+            continue
+        if ch in ("\"", "'", "`"):
+            quote = ch
+            out.append(" ")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _brace_blocks(lines: list[str], header_re) -> list[tuple[int, int, str]]:
+    """从匹配 header 的行开始，按花括号深度找函数体结束行（1-based 闭区间）。"""
+    blocks: list[tuple[int, int, str]] = []
+    depth = 0
+    start = 0
+    name = ""
+    for idx, raw in enumerate(lines, 1):
+        line = _mask_strings(raw.split("//")[0])
+        if depth == 0:
+            match = header_re.match(line.strip())
+            if match:
+                name = match.group("name")
+                if name in _CONTROL:
+                    continue
+                start = idx
+                depth += line.count("{") - line.count("}")
+                if depth <= 0 and "{" in line:
+                    blocks.append((start, idx, name))
+                    depth = 0
+                continue
+        if start:
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                blocks.append((start, idx, name))
+                start, depth = 0, 0
+    return blocks
+
+
+_GO_HEADER = re.compile(r"^func\s+(?:\([^)]*\)\s*)?(?P<name>\w+)\s*\(")
+_JAVA_HEADER = re.compile(
+    r"^(?:(?:public|private|protected|static|final|synchronized|abstract|native|default)\s+)+"
+    r"[\w<>\[\].]+\s+(?P<name>\w+)\s*\(")
+
+
+def go_ranges(source: str) -> list[tuple[int, int, str]]:
+    return _brace_blocks(source.splitlines(), _GO_HEADER)
+
+
+def java_ranges(source: str) -> list[tuple[int, int, str]]:
+    return _brace_blocks(source.splitlines(), _JAVA_HEADER)
+
+
+def ranges_for(source: str, suffix: str) -> list[tuple[int, int, str]] | None:
+    """按扩展名选解析器；不支持的返回 None（调用方回退行级）。"""
+    if suffix == ".py":
+        return top_level_ranges(source)
+    if suffix == ".go":
+        return go_ranges(source)
+    if suffix == ".java":
+        return java_ranges(source)
+    return None
