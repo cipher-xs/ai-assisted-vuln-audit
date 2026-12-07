@@ -1107,11 +1107,17 @@ def process_one_chunk(
               help="忽略已有输出全部重跑（默认断点续跑：跳过已成功的切片，只补失败/新增的）")
 @click.option("--prescreen-rules", default=None, type=click.Path(),
               help="预筛规则 YAML（默认 prompts/prescreen_rules.yaml）")
+@click.option("--usage-log", default=None, type=click.Path(),
+              help="用量旁路 JSONL：每次真实模型调用写 prompt/completion tokens（缓存命中不写）")
 def main(slices: str, config: str | None, provider: str | None, prompt: str,
-         output: str, overwrite: bool, prescreen_rules: str | None):
+         output: str, overwrite: bool, prescreen_rules: str | None,
+         usage_log: str | None):
     """把切片批量喂给 AI，输出审计结果 JSONL。"""
 
     force_console_safe()
+    if usage_log:
+        # run_all 的子进程使用固定 env，父进程的 AUDIT_USAGE_LOG 传不下来，必须显式设置
+        os.environ["AUDIT_USAGE_LOG"] = usage_log
 
     # ---------- 预筛规则（允许 CLI / config 覆盖默认路径） ----------
     # 不传 --prescreen-rules 时用默认 prompts/prescreen_rules.yaml

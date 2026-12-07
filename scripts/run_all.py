@@ -347,6 +347,7 @@ def run_pipeline(
         "--slices", str(slices_path),
         "--prompt", prompt,
         "--output", str(audit_path),
+        "--usage-log", str(run_dir / "usage.jsonl"),
     ]
     if config and config.exists():
         audit_cmd += ["--config", str(config)]

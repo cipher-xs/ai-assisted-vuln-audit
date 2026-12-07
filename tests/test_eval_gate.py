@@ -117,3 +117,11 @@ def test_letta_union_row_is_measured_and_not_flattering():
     assert union["Precision"] == "0.229"
     assert rows[("letta-v1", "llm:7b")]["TP"] == "0"
     assert rows[("letta-v1", "llm:7b")]["FP"] == "37"
+
+def test_path_ssrf_model_and_union_rows():
+    rows = {(r["dataset"], r["config"]): r for r in eval_matrix.build_rows()}
+    assert rows[("path-ssrf-v1", "llm:7b")]["TP"] == "0"
+    assert rows[("path-ssrf-v1", "llm:7b")]["FN"] == "4"
+    union = rows[("path-ssrf-v1", "rules+llm")]
+    assert (union["TP"], union["FP"]) == ("4", "31")
+    assert union["Precision"] == "0.114"
