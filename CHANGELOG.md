@@ -19,6 +19,9 @@
 - **真实代码 holdout** `docs/studies/letta-holdout/`：letta 0.4.1 的 39 条语义真值
   （11 漏洞 / 28 安全负例）+ 生成器 + 评估脚本。规则基线 TP 11 / FP 0；并得出
   "只复核 reachable 只能覆盖 2/11，复核队列应取 reachable ∪ unknown"。
+- **CodeQL 桥**：`scripts/codeql_bridge.py` 把 AI/规则命中的 sink 生成 `.ql`（python/java/go），
+  有 CodeQL CLI + 数据库时自动 `database analyze` 并把 SARIF 转成流水线 findings；
+  缺 CLI/数据库时只生成查询并明确跳过，不伪造结果。
 - **path/ssrf 全覆盖标注（35 条）**：4 vuln / 31 silent；规则 Recall 100%、Precision 11.4%；
   4 条真值全部落在 `unknown` 桶（reachable 覆盖 0/4），复核队列必须用 `reachable ∪ unknown`。
 - **框架 sink 扩充**：Django `raw()/extra()` 与 f-string/.format SQL、Spring SpEL、
