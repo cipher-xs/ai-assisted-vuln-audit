@@ -661,3 +661,12 @@ def test_prescreen_php_more_sinks():
     assert run_audit.has_security_sink("unserialize($data)") is True
     assert run_audit.has_security_sink("system($cmd);") is True
     assert run_audit.has_security_sink("include 'header.php';") is False
+
+def test_duplicate_snippet_lines_map_to_distinct_lines():
+    """同一片里两行完全相同的 eval：行号必须分别是 1 和 3，不能都指向第 1 行。"""
+    source = "eval(a)\nmid = 1\neval(a)\n"
+    parsed = {"findings": [{"snippet": "eval(a)", "category": "command_injection"},
+                           {"snippet": "eval(a)", "category": "command_injection"}]}
+    run_audit.annotate_snippet_verification(parsed, source, 1)
+    lines = [f["snippet_line"] for f in parsed["findings"]]
+    assert lines == [1, 3], lines

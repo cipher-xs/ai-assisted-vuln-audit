@@ -889,7 +889,8 @@ def verify_snippet(snippet: str, source: str) -> str:
     return "not_found"
 
 
-def locate_snippet_line(snippet: str, source: str, line_start: int) -> int | None:
+def locate_snippet_line(snippet: str, source: str, line_start: int,
+                        skip_lines: set[int] | None = None) -> int | None:
     """返回 snippet 在源码切片中的绝对起始行号；定位不到返回 None。
 
     模型给的 line_hint 经常是错的（例如直接回填切片起始行），
@@ -897,9 +898,13 @@ def locate_snippet_line(snippet: str, source: str, line_start: int) -> int | Non
     """
     if not snippet or not snippet.strip():
         return None
+    skip_lines = skip_lines or set()
     idx = source.find(snippet)
-    if idx != -1:
-        return line_start + source.count("\n", 0, idx)
+    while idx != -1:
+        line = line_start + source.count("\n", 0, idx)
+        if line not in skip_lines:
+            return line
+        idx = source.find(snippet, idx + 1)
     # 空白被模型改写时：按归一化后的整行做滑动窗口匹配
     target = [normalize_code(line) for line in snippet.splitlines()]
     target = [line for line in target if line]
@@ -908,7 +913,7 @@ def locate_snippet_line(snippet: str, source: str, line_start: int) -> int | Non
     source_lines = [normalize_code(line) for line in source.splitlines()]
     window = len(target)
     for i in range(len(source_lines) - window + 1):
-        if source_lines[i:i + window] == target:
+        if source_lines[i:i + window] == target and (line_start + i) not in skip_lines:
             return line_start + i
     return None
 
@@ -937,6 +942,7 @@ def annotate_snippet_verification(parsed: dict, source: str,
     校验通过时用 snippet 的真实位置回填行号，并补齐缺失/无效的 CWE。
     """
     stats = {"verified": 0, "quarantined": 0}
+    used_lines: set[int] = set()
     for finding in parsed.get("findings", []):
         if not isinstance(finding, dict):
             continue
@@ -945,7 +951,10 @@ def annotate_snippet_verification(parsed: dict, source: str,
         finding["snippet_verification"] = status
         finding["snippet_verified"] = status in ("exact", "normalized")
         if finding["snippet_verified"]:
-            finding["snippet_line"] = locate_snippet_line(snippet, source, line_start)
+            located = locate_snippet_line(snippet, source, line_start, used_lines)
+            finding["snippet_line"] = located
+            if located is not None:
+                used_lines.add(located)
             stats["verified"] += 1
         else:
             finding["snippet_line"] = None

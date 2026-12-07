@@ -1556,6 +1556,7 @@ class ScanBody(BaseModel):
     baseline: bool = True  # 默认同时跑确定性基线，供「模型/规则」双视图
     max_files: int = 0
     max_total_bytes: int = 0
+    boundary: bool = False
     upload_id: str | None = None  # 由上传接口返回的临时目录 id；扫描后保留 UPLOAD_TTL_HOURS（默认 24h）
 
 
@@ -1840,6 +1841,8 @@ def start_scan(body: ScanBody) -> dict[str, Any]:
             cmd += ["--max-files", str(body.max_files)]
         if body.max_total_bytes:
             cmd += ["--max-total-bytes", str(body.max_total_bytes)]
+        if body.boundary:
+            cmd.append("--boundary")
 
         job_id = uuid.uuid4().hex[:12]
         timeout_s = _STORE.default_timeout_s

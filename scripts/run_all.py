@@ -242,6 +242,7 @@ def run_pipeline(
     ground_truth: Path | None = None,
     with_baseline: bool = True,
     incremental: bool = False,
+    boundary: bool = False,
     max_files: int = 0,
     max_total_bytes: int = 0,
 ) -> dict[str, Any]:
@@ -274,7 +275,8 @@ def run_pipeline(
          "--target", str(target),
          "--output", str(slices_path),
          "--sidecar", str(slices_meta_path)] +
-        (["--config", str(config)] if config and config.exists() else []),
+        (["--config", str(config)] if config and config.exists() else []) +
+        (["--boundary"] if boundary else []),
         ROOT,
     )
     manifest["steps"]["slice"] = {
@@ -969,6 +971,8 @@ def main() -> int:
                    help="切片阶段的最大文件数，超过即失败（0=不限制）")
     p.add_argument("--max-total-bytes", type=int, default=0,
                    help="切片源码总字节上限（按切片内容上界估算，0=不限制）")
+    p.add_argument("--boundary", action="store_true",
+                   help="Python 按函数/类边界切片（其他语言回退行级）")
     p.add_argument("--incremental", action="store_true",
                    help="复用最近一次相同目标的审计结果（按 cache_key 校验，未变文件不重复调用模型）")
     p.add_argument("--max-slices", type=int, default=0,
@@ -1029,6 +1033,7 @@ def main() -> int:
             ground_truth=ground_truth,
             with_baseline=args.with_baseline,
             incremental=args.incremental,
+            boundary=args.boundary,
             max_files=args.max_files,
             max_total_bytes=args.max_total_bytes,
         )
