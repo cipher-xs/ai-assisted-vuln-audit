@@ -23,7 +23,7 @@ jobs:
         uses: github/codeql-action/init@v3
         with:
           languages: python
-          queries: ./codeql/queries
+          queries: ./codeql/queries/ai-sinks.qls
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Autobuild
