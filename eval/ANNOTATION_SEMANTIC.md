@@ -28,7 +28,8 @@ py -3.11 scripts/extract_semantic_candidates.py `
 ## 质量门槛
 
 - 双人独立标注，Cohen's κ ≥ 0.6 才入库；
-- 首批目标 50 条（可先做 20 条试点，验证口径后再扩）；
+- 首批目标 50 条；**当前试点只有 5 个不同站点**（letta/chi/petclinic 语料中 reachable 且去重后的全部），
+  先跑通 A/B 双标 + κ 流程，再扩语料；n<20 时 κ 只能证明流程可用，不能当一致性结论。
 - 仲裁由第三人完成，分歧样本保留 `annotator` 字段；
 - 入库后转成 `eval/datasets/semantic-v1/`，走统一 schema 与 `manifest.json` 哈希。
 
