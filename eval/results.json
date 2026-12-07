@@ -21,7 +21,7 @@
       "fn": 11,
       "truth_positives": 11,
       "n": 39,
-      "note": "v2 重跑（82 次调用，305,006 prompt + 56,078 completion tokens）；v1 FP 37 → v2 FP 26，模型输出存在随机性",
+      "note": "3 次重复（temp 0.1/0.1/0.0）：FP 37/26/34，TP 恒 0；token 305,006 prompt / 56,078–53,672 completion；单次结果不可当精度",
       "source": "experiments/runs/letta_llm/audit_results.jsonl（本地运行，运行数据不入库）",
       "tokens": 361084
     },
@@ -33,7 +33,7 @@
       "fn": 0,
       "truth_positives": 11,
       "n": 39,
-      "note": "并集未新增 TP；FP 随模型随机性在 26–37 间波动（v1 37 / v2 26），P 0.229→0.297，仍显著低于纯规则",
+      "note": "3 次并集：FP 37/26/34，P 0.229/0.297/0.244，TP 恒 11（规则）；模型未新增 TP",
       "source": "experiments/runs/letta_llm/{audit_results,baseline_results}.jsonl（本地运行）",
       "tokens": 361084
     },
@@ -67,7 +67,7 @@
       "fn": 4,
       "truth_positives": 4,
       "n": 35,
-      "note": "同一次 v2 运行：0 TP / 7 条 path/ssrf 误报；token 计入 letta 行避免重复计数",
+      "note": "同三次运行：FP 0/7/2，TP 恒 0；波动同样来自模型输出",
       "source": "experiments/runs/letta_llm/audit_results.jsonl（本地运行）",
       "tokens": null
     },
@@ -79,7 +79,7 @@
       "fn": 0,
       "truth_positives": 4,
       "n": 35,
-      "note": "v2 并集：TP 不变、新增 7 条该类别 FP（v1 为 0）；P 0.114→0.098",
+      "note": "并集 P 0.114/0.098/0.108（v1/v2/v3），TP 恒 4；模型未新增 TP",
       "source": "experiments/runs/letta_llm/{audit_results,baseline_results}.jsonl",
       "tokens": null
     },

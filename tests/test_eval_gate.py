@@ -127,3 +127,11 @@ def test_path_ssrf_model_and_union_rows():
     union = rows[("path-ssrf-v1", "rules+llm")]
     assert (union["TP"], union["FP"]) == ("4", "37")
     assert union["Precision"] == "0.098"
+
+def test_repeatability_is_documented_not_hidden():
+    """三次重复实验必须写进 note，禁止只报单次结果。"""
+    rows = {(r["dataset"], r["config"]): r for r in eval_matrix.build_rows()}
+    for key in (("letta-v1", "rules+llm"), ("path-ssrf-v1", "rules+llm")):
+        note = rows[key]["备注"]
+        assert "3 次" in note or "三次" in note, note
+        assert "TP 恒 0" in note or "TP 恒 11" in note or "TP 恒 4" in note, note
