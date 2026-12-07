@@ -35,7 +35,9 @@ jobs:
 
       - name: Analyze with AI sink pack
         run: |
-          "$CODEQL" database analyze "$RUNNER_TEMP/letta_db" ./codeql/queries \
+          QUERIES=$(find ./codeql/queries -name '*.ql' | sort)
+          echo "queries:"; echo "$QUERIES"
+          "$CODEQL" database analyze "$RUNNER_TEMP/letta_db" $QUERIES \
             --format=sarif-latest --output "$RUNNER_TEMP/ai-sinks.sarif" --threads=2
 
       - name: Show SARIF summary
