@@ -108,3 +108,12 @@ def test_matrix_has_review_burden_and_tokens_columns():
     assert lt["Leads/真值"] == "1.00"      # 11 条线索 / 11 条真值
     assert ps["Tokens"] == "n/a"           # 尚未接入 token 成本
     assert "Leads/真值" in eval_matrix.to_markdown(rows)
+
+def test_letta_union_row_is_measured_and_not_flattering():
+    """真实模型并集行：必须存在、必须来自实测，且如实呈现 0 TP / 37 FP。"""
+    rows = {(r["dataset"], r["config"]): r for r in eval_matrix.build_rows()}
+    union = rows[("letta-v1", "rules+llm")]
+    assert union["TP"] == "11" and union["FP"] == "37"
+    assert union["Precision"] == "0.229"
+    assert rows[("letta-v1", "llm:7b")]["TP"] == "0"
+    assert rows[("letta-v1", "llm:7b")]["FP"] == "37"
