@@ -1,0 +1,49 @@
+# CodeQL 联动：已验证与未验证的边界
+
+## 已验证（本机）
+
+- **CodeQL CLI**：下载并安装 `2.27.6`（`codeql version` 正常输出）；
+- **sink → `.ql`**：对 letta 真实审计结果生成 12 个查询（`codeql/queries/`），
+  含 `python_eval.ql` / `python_execute.ql` / `python_open.ql` / `python_system.ql` 等；
+- **SARIF → findings**：单元测试用合成 SARIF 验证 file/line/rule 映射；
+- **无 CLI 降级**：`analyze()` 返回 `unavailable` 且给出可操作提示，不伪造结果。
+
+## 未验证（环境阻塞，非代码问题）
+
+`codeql database create` 在本机失败：
+
+```
+failed to locate pyvenv.cfg
+Spawned process exited abnormally (code 106; autobuild.cmd)
+WARNING: Diagnostic directory ... is not writable
+```
+
+尝试过：`--build-mode=none`、`--build-mode none`、`--command "py -3.11 -c pass"`，
+Python extractor 仍走 autobuild 并失败；工作区路径含中文时还会出现 diagnostic 目录告警。
+
+因此 **"真实跑库并产出 SARIF" 这一段没有执行证据**，只完成了生成与转换链路。
+
+## 环境修好后执行
+
+```powershell
+# 1) 建库（Python 无需构建；若仍走 autobuild，先确保 CodeQL 能找到可用的 python/venv）
+codeql database create D:\codeql_work\letta_db --language=python --source-root D:\CVE-2025-6101\letta-0.4.1\letta
+
+# 2) 让查询包能解析 codeql/python-all
+#    codeql/queries/qlpack.yml:
+#    name: ai-audit/sinks
+#    version: 0.0.1
+#    dependencies: { codeql/python-all: "*" }
+codeql pack install codeql/queries
+
+# 3) 跑桥（生成 + 执行 + SARIF → findings）
+py -3.11 scripts/codeql_bridge.py --audit-results <run>/audit_results.jsonl `
+  --out-ql codeql/queries --db D:\codeql_work\letta_db `
+  --out-sarif <run>/codeql.sarif --out-jsonl <run>/codeql_findings.jsonl
+```
+
+## 结论
+
+- 联动能力：**生成与转换已验证，执行待环境**；
+- 对外表述：`sink → .ql 自动生成（已验证）；有 CodeQL 数据库时自动 analyze（代码就绪，未在本机执行）`；
+- 不把 `codeql/queries/*.ql` 的生成当成"CodeQL 已跑出结果"。
