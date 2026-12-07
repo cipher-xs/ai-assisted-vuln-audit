@@ -203,3 +203,55 @@ def test_eval_figures_generate_from_results(tmp_path):
     assert len(files) == 3
     text = "".join(f.read_text(encoding="utf-8") for f in files)
     assert "letta-v1" in text and "Path" not in text
+
+def test_multimodel_union_and_intersection(tmp_path):
+    import eval_multimodel
+    ds = tmp_path / "ds"; ds.mkdir()
+    rows = [
+        {"id": "T1", "source": {"repo": "r", "path": "a.py", "line": 10, "license": "MIT"},
+         "sample": {"language": "python", "category": "command_injection"},
+         "truth": {"label": "vuln", "exploitability": "unknown", "difficulty": "L2"},
+         "annotation": {"annotators": ["a"], "agreement": "resolved", "confidence": "high"},
+         "split": "holdout"},
+        {"id": "T2", "source": {"repo": "r", "path": "b.py", "line": 20, "license": "MIT"},
+         "sample": {"language": "python", "category": "sql_injection"},
+         "truth": {"label": "vuln", "exploitability": "unknown", "difficulty": "L2"},
+         "annotation": {"annotators": ["a"], "agreement": "resolved", "confidence": "high"},
+         "split": "holdout"},
+    ]
+    (ds / "samples.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    def result(file, line, cat):
+        return json.dumps({"success": True, "chunk_meta": {"file": file},
+                           "parsed": {"findings": [{"snippet_line": line, "category": cat}]}})
+
+    m1 = tmp_path / "m1.jsonl"; m1.write_text(result("a.py", 10, "command_injection") + "\n", encoding="utf-8")
+    m2 = tmp_path / "m2.jsonl"
+    m2.write_text(result("a.py", 10, "command_injection") + "\n" + result("b.py", 20, "sql_injection") + "\n",
+                  encoding="utf-8")
+    out = eval_multimodel.compare(ds, [m1, m2], ["m1", "m2"])
+    assert out["models"]["m1"]["tp"] == 1 and out["models"]["m1"]["fn"] == 1
+    assert out["union"]["tp"] == 2
+    assert out["intersection"]["tp"] == 1 and out["intersection"]["fn"] == 1
+
+def test_trend_summary_counts_runs(tmp_path):
+    import eval_trend
+    ds = tmp_path / "ds"; ds.mkdir()
+    row = {"id": "T1", "source": {"repo": "r", "path": "a.py", "line": 10, "license": "MIT"},
+           "sample": {"language": "python", "category": "command_injection"},
+           "truth": {"label": "vuln", "exploitability": "unknown", "difficulty": "L2"},
+           "annotation": {"annotators": ["a"], "agreement": "resolved", "confidence": "high"},
+           "split": "holdout"}
+    (ds / "samples.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    runs = []
+    for i, hit in enumerate((True, False)):
+        d = tmp_path / f"run{i}"; d.mkdir()
+        findings = [{"snippet_line": 10, "category": "command_injection"}] if hit else []
+        (d / "audit_results.jsonl").write_text(json.dumps({
+            "success": True, "chunk_meta": {"file": "a.py"},
+            "parsed": {"findings": findings}}) + "\n", encoding="utf-8")
+        runs.append(d)
+    out = eval_trend.trend(ds, runs)
+    assert out["summary"]["runs"] == 2
+    assert out["rows"][0]["model_tp"] == 1 and out["rows"][1]["model_fp"] == 0
+    assert out["summary"]["model_fp_max"] == 0
