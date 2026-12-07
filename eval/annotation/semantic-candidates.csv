@@ -1,0 +1,6 @@
+id,file,line,category,hops,evidence,snippet,expected,annotator,note
+SEM-0001,cli/cli_config.py,1165,path_traversal,0,,"with open(filename, ""r"", encoding=""utf-8"") as file:",,,
+SEM-0002,cli/cli_config.py,1222,path_traversal,0,,"with open(filename, ""r"", encoding=""utf-8"") as f:",,,
+SEM-0003,letta/interface.py,190,command_injection,0,,msg_dict = eval(function_args),,,
+SEM-0004,letta/interface.py,216,command_injection,0,,msg_dict = eval(function_args),,,
+SEM-0005,v1/sources.py,196,path_traversal,0,,"with open(file_path, ""wb"") as buffer:",,,

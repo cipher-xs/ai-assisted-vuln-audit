@@ -135,3 +135,21 @@ def test_repeatability_is_documented_not_hidden():
         note = rows[key]["备注"]
         assert "3 次" in note or "三次" in note, note
         assert "TP 恒 0" in note or "TP 恒 11" in note or "TP 恒 4" in note, note
+
+def test_semantic_candidate_extractor(tmp_path):
+    import csv
+    import extract_semantic_candidates as ex
+    rows_jsonl = tmp_path / "r.jsonl"
+    rows_jsonl.write_text(json.dumps({
+        "success": True, "chunk_meta": {"file": "pkg/a.py"},
+        "parsed": {"findings": [
+            {"snippet_line": 10, "category": "command_injection",
+             "taint": {"state": "reachable", "reason": "via a->b"}},
+            {"snippet_line": 20, "category": "xss", "taint": {"state": "unknown"}},
+        ]}}, ensure_ascii=False) + "\n", encoding="utf-8")
+    out = tmp_path / "c.csv"
+    rows = ex.extract(rows_jsonl)
+    assert len(rows) == 1
+    assert rows[0]["file"] == "pkg/a.py" and rows[0]["line"] == 10
+    assert rows[0]["hops"] == 1
+    assert rows[0]["expected"] == ""   # 脚本绝不自动填真值
