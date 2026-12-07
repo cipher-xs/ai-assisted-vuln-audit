@@ -175,6 +175,41 @@
       "truth_positives": 16,
       "n": 16,
       "note": "17 站点；A 已标；κ=0.73（n=17，第二标注人报告；B 文件丢失不可复现）；尚未跑该集合的规则/模型对照，故全为 n/a"
+    },
+    {
+      "dataset": "letta-v1",
+      "config": "llm:qwen",
+      "tp": 0,
+      "fp": 0,
+      "fn": 11,
+      "truth_positives": 11,
+      "n": 39,
+      "tokens": 251385,
+      "note": "82 次调用；25 条标记（20 weak_transport / 3 hardcoded_secret / 1 path / 1 deser），flow 类 0 条通过校验 → 0 lead",
+      "source": "experiments/runs/letta_qwen/audit_results.jsonl（本地运行）"
+    },
+    {
+      "dataset": "letta-v1",
+      "config": "multi:union(codellama,qwen)",
+      "tp": 0,
+      "fp": 26,
+      "fn": 11,
+      "truth_positives": 11,
+      "n": 39,
+      "tokens": 612469,
+      "note": "并集未新增 TP/FP；qwen 没有 flow 类 lead，交集为空",
+      "source": "letta_llm/audit_results_v2 + letta_qwen/audit_results（本地运行）"
+    },
+    {
+      "dataset": "letta-v1",
+      "config": "multi:intersection",
+      "tp": 0,
+      "fp": 0,
+      "fn": 11,
+      "truth_positives": 11,
+      "n": 39,
+      "note": "交集为空：两个模型没有任何共同 lead（降噪但无法补漏）",
+      "source": "同上"
     }
   ]
 }

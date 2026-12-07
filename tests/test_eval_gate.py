@@ -255,3 +255,11 @@ def test_trend_summary_counts_runs(tmp_path):
     assert out["summary"]["runs"] == 2
     assert out["rows"][0]["model_tp"] == 1 and out["rows"][1]["model_fp"] == 0
     assert out["summary"]["model_fp_max"] == 0
+
+def test_multimodel_rows_are_measured_and_negative():
+    rows = {(r["dataset"], r["config"]): r for r in eval_matrix.build_rows()}
+    qwen = rows[("letta-v1", "llm:qwen")]
+    assert qwen["TP"] == "0" and qwen["FP"] == "0"
+    assert "weak_transport" in qwen["备注"]
+    inter = rows[("letta-v1", "multi:intersection")]
+    assert inter["TP"] == "0" and inter["FP"] == "0"
