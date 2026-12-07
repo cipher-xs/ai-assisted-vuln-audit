@@ -1,3 +1,10 @@
-id,file,line,category,hops,evidence,snippet,expected,annotator,note
-SEM-0001,wrapper/MavenWrapperDownloader.java,60,path_traversal,2,assign:mavenWrapperPropertyFile | assign:baseDirectory,mavenWrapperPropertyFileInputStream = new FileInputStream(mavenWrapperPropertyFile);,,,
-SEM-0002,ssrf/SSRFTask2.java,36,ssrf,0,entry:D:/ai源码审计/experiments/archive/downloads/WebGoat/src/main/java/org/owasp/webgoat/lessons/ssrf/SSRFTask2.java:furBall,try (InputStream in = new URL(url).openStream()) {,,,
+id,file,line,category,sink,arg,hops,evidence,snippet,expected,annotator,note
+SEM-0001,introduction/SqlInjectionLesson10.java,56,sql_injection,executeQuery,query,1,assign:query,ResultSet results = statement.executeQuery(query);,,,
+SEM-0002,advanced/SqlInjectionLesson6a.java,72,sql_injection,executeQuery,query,0,entry:D:/ai源码审计/experiments/archive/downloads/WebGoat/src/main/java/org/owasp/webgoat/lessons/sqlinjection/advanced/SqlInjectionLesson6a.java:executeSqlInjection,ResultSet results = statement.executeQuery(query);,,,
+SEM-0003,advanced/SqlInjectionLesson6b.java,49,sql_injection,executeQuery,query,0,name:query,ResultSet results = statement.executeQuery(query);,,,
+SEM-0004,introduction/SqlInjectionLesson2.java,49,sql_injection,executeQuery,query,0,entry:D:/ai源码审计/experiments/archive/downloads/WebGoat/src/main/java/org/owasp/webgoat/lessons/sqlinjection/introduction/SqlInjectionLesson2.java:injectableQuery,ResultSet results = statement.executeQuery(query);,,,
+SEM-0005,introduction/SqlInjectionLesson5.java,65,sql_injection,executeQuery,query,0,entry:D:/ai源码审计/experiments/archive/downloads/WebGoat/src/main/java/org/owasp/webgoat/lessons/sqlinjection/introduction/SqlInjectionLesson5.java:injectableQuery,statement.executeQuery(query);,,,
+SEM-0006,introduction/SqlInjectionLesson5a.java,52,sql_injection,executeQuery,query,0,name:query,ResultSet results = statement.executeQuery(query);,,,
+SEM-0007,introduction/SqlInjectionLesson8.java,62,sql_injection,executeQuery,query,0,name:query,ResultSet results = statement.executeQuery(query);,,,
+SEM-0008,introduction/SqlInjectionLesson9.java,94,sql_injection,executeQuery,query,0,entry:D:/ai源码审计/experiments/archive/downloads/WebGoat/src/main/java/org/owasp/webgoat/lessons/sqlinjection/introduction/SqlInjectionLesson9.java:getSqlInt,ResultSet results = statement.executeQuery(query);,,,
+SEM-0009,introduction/SqlInjectionLesson9.java,117,sql_injection,executeQuery,query,0,name:query,return statement.executeQuery(query);,,,

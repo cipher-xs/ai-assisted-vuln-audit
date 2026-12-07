@@ -1,1 +1,2 @@
 id,file,line,category,sink,arg,hops,evidence,snippet,expected,annotator,note
+SEM-0001,DSVW/dsvw.py,48,path_traversal,open,"params[""include""]",0,name:params,"program, output, envs = (open(params[""include""], ""rb"") if not ""://"" in params[""include""] else FETCH(params[""include""])).",,,

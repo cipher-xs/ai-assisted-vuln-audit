@@ -1,0 +1,3 @@
+id,file,line,category,sink,arg,hops,evidence,snippet,expected,annotator,note
+SEM-0001,challenge/views.py,296,path_traversal,open,path,6,assign:path,"with open(path, ""w"") as fh:",,,
+SEM-0002,a9_uckv_lab/app.py,89,path_traversal,open,file,1,assign:file,img = Image.open(file),,,
